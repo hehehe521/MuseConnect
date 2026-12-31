@@ -92,6 +92,7 @@ struct CookieResponse: Decodable {
 }
 
 enum APIError: LocalizedError {
+    case cancelled
     case notConfigured
     case unauthorized
     case server(status: Int)
@@ -101,6 +102,8 @@ enum APIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .cancelled:
+            return nil
         case .notConfigured:
             return "尚未完成设置，请先在「设置」里填写服务器地址和管理员令牌。"
         case .unauthorized:
@@ -162,6 +165,10 @@ struct APIClient {
         let response: URLResponse
         do {
             (data, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError where error.code == .cancelled {
+            throw APIError.cancelled
+        } catch is CancellationError {
+            throw APIError.cancelled
         } catch {
             throw APIError.network(error.localizedDescription)
         }

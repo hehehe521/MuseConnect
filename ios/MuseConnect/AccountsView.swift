@@ -101,8 +101,17 @@ struct AccountsView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            accounts = try await client.fetchAccounts()
+            // Run the fetch in an unstructured task so SwiftUI cancelling
+            // the .refreshable/.task wrapper (which it does when the view
+            // updates mid-refresh) does not cancel the URLSession request.
+            // This is why pull-to-refresh failed with "cancelled" while
+            // the toolbar button (already an unstructured Task) worked.
+            let fetch = Task { try await client.fetchAccounts() }
+            accounts = try await fetch.value
             errorMessage = nil
+        } catch APIError.cancelled {
+            // Cancelled refresh is not an error; keep the current list.
+        } catch is CancellationError {
         } catch {
             errorMessage = (error as? APIError)?.errorDescription
                 ?? "加载账号失败：\(error.localizedDescription)"
@@ -133,6 +142,8 @@ struct AccountsView: View {
                     controller.load(url)
                 }
                 presented = PresentedBrowser(title: account.displayName, controller: controller)
+            } catch APIError.cancelled {
+            } catch is CancellationError {
             } catch {
                 errorMessage = (error as? APIError)?.errorDescription
                     ?? "打开网页失败：\(error.localizedDescription)"
