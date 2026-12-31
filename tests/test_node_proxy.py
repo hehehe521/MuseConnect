@@ -107,6 +107,8 @@ def test_mask_never_leaks_credentials():
 def test_sing_box_config_shape():
     config = sing_box_config(parse_node_link("hy2://fakepass@node.example.com:443"), 18080)
     assert config["inbounds"][0]["listen_port"] == 18080
+    # mixed inbound + http internal URL: hostname resolution at the node
+    assert config["inbounds"][0]["type"] == "mixed"
     assert config["outbounds"][0]["type"] == "hysteria2"
 
 
@@ -123,10 +125,10 @@ def test_supervisor_starts_and_stops_process(tmp_path):
     supervisor = NodeProxySupervisor(tmp_path / "cfg", binary=str(fake))
     try:
         url = supervisor.local_url("hy2://fakepass@node.example.com:443?sni=node.example.com")
-        assert url == "socks5://127.0.0.1:18080"
+        assert url == "http://127.0.0.1:18080"
         # second distinct node gets its own port
         url2 = supervisor.local_url("trojan://fakepass@other.example.com:443")
-        assert url2 == "socks5://127.0.0.1:18081"
+        assert url2 == "http://127.0.0.1:18081"
         configs = list((tmp_path / "cfg").glob("*.json"))
         assert len(configs) == 2
         assert stat.S_IMODE(configs[0].stat().st_mode) == 0o600

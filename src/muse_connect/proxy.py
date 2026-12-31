@@ -338,7 +338,7 @@ def build_proxy_config_from_settings(settings: Settings) -> ProxyConfig:
 def _effective_proxy_url(
     raw: str, supervisor: NodeProxySupervisor | None
 ) -> str:
-    """Node links become a local socks5 URL served by sing-box."""
+    """Node links become a local http proxy URL served by sing-box."""
     cleaned = validate_proxy_url(raw)
     if is_node_link(cleaned):
         if supervisor is None:

@@ -1,8 +1,10 @@
 """Multi-protocol proxy node links (hy2/vless/vmess/trojan/ss) via sing-box.
 
 A node share link is parsed into a sing-box outbound, a local sing-box
-subprocess exposes it as a SOCKS5 inbound on 127.0.0.1, and the rest of
-MuseConnect keeps talking plain socks5:// to that inbound. Config files
+subprocess exposes it as a mixed (HTTP+SOCKS) inbound on 127.0.0.1, and
+the rest of MuseConnect talks http:// to that inbound so hostnames are
+resolved at the node (socks5 local DNS can pick IPv6 addresses the node
+cannot dial, which breaks curl-based clients). Config files
 contain node credentials: they are written 0600 and never logged.
 """
 
@@ -607,7 +609,7 @@ def sing_box_config(outbound: dict[str, Any], port: int) -> dict[str, Any]:
     return {
         "log": {"level": "error", "timestamp": False},
         "inbounds": [
-            {"type": "socks", "tag": "in", "listen": "127.0.0.1", "listen_port": port}
+            {"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": port}
         ],
         "outbounds": [outbound],
         "route": {"final": "node"},
@@ -640,7 +642,7 @@ class NodeProxySupervisor:
         return bool(self._binary) and Path(self._binary).exists()
 
     def local_url(self, link: str) -> str:
-        """Ensure the node process is running; return its local socks5 URL."""
+        """Ensure the node process is running; return its local http proxy URL."""
         cleaned = link.strip()
         parse_node_link(cleaned)  # validate first, clear error
         if not self.binary_available:
@@ -659,7 +661,7 @@ class NodeProxySupervisor:
                 self._nodes[cleaned] = node
             self._start_locked(node)
             self._ensure_watchdog_locked()
-            return f"socks5://127.0.0.1:{node.port}"
+            return f"http://127.0.0.1:{node.port}"
 
     def sync(self, links: set[str]) -> None:
         """Stop processes whose link is no longer configured."""
