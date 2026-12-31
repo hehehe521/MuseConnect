@@ -64,13 +64,15 @@ def test_app_accounts_list_and_cookie_handoff(client):
     assert listed.headers["cache-control"] == "no-store"
     rows = listed.json()
     by_id = {row["id"]: row for row in rows}
-    assert by_id["default"]["label"] == ""
+    # No remark set: label falls back to the identity name for display.
+    assert by_id["default"]["label"] == by_id["default"]["identity"] != ""
     assert by_id[key]["label"] == "工作"
     assert all(
         set(row)
         == {
             "id",
             "label",
+            "identity",
             "connected",
             "authenticated",
             "expired",

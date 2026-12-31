@@ -684,7 +684,11 @@ class AccountManager:
             rows.append(
                 {
                     "id": item["id"],
-                    "label": item.get("label", ""),
+                    # Display name: the user's remark (label) wins; fall back
+                    # to the Muse identity name (花花/菲菲/…) so cards never
+                    # show the raw account id hash.
+                    "label": item.get("label", "") or item.get("identity", ""),
+                    "identity": item.get("identity", ""),
                     "connected": item.get("connected"),
                     "authenticated": item.get("authenticated"),
                     "expired": item.get("expired", False),

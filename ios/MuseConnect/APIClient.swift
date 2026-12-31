@@ -23,6 +23,7 @@ struct AccountQuota: Decodable, Hashable {
 struct Account: Identifiable, Decodable, Hashable {
     let id: String
     let label: String
+    let identity: String
     let connected: Bool?
     let authenticated: Bool?
     let expired: Bool
@@ -30,8 +31,12 @@ struct Account: Identifiable, Decodable, Hashable {
     let quota: AccountQuota?
 
     var displayName: String {
-        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
+        // Remark name first, then the Muse identity name (花花/菲菲/…);
+        // only fall back to 主账号/id when neither is known.
+        for candidate in [label, identity] {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
         return id == "default" ? "主账号" : id
     }
 
@@ -40,7 +45,7 @@ struct Account: Identifiable, Decodable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, connected, authenticated, expired, quota
+        case id, label, identity, connected, authenticated, expired, quota
         case cookiePresent = "cookie_present"
     }
 
@@ -56,6 +61,7 @@ struct Account: Identifiable, Decodable, Hashable {
                 forKey: .id, in: container, debugDescription: "账号 id 格式不支持")
         }
         label = (try? container.decode(String.self, forKey: .label)) ?? ""
+        identity = (try? container.decode(String.self, forKey: .identity)) ?? ""
         connected = try container.decodeIfPresent(Bool.self, forKey: .connected)
         authenticated = try container.decodeIfPresent(Bool.self, forKey: .authenticated)
         expired = (try? container.decode(Bool.self, forKey: .expired)) ?? false
