@@ -316,7 +316,7 @@ export function CookiePage({ api, notify, accounts, mock, onUpdated, onRemoved, 
                   {verifying === item.id ? "验证中…" : !item.cookie_present ? "未登录" : item.expired ? "登录失效"
                     : online === null ? "已保存" : online ? "在线" : "离线"}
                 </span>
-                {item.exit && <span>{`${item.exit.via_proxy ? "代理" : "直连"}${item.exit.country ? ` ${item.exit.country}` : ""}${item.exit.ip ? ` ${item.exit.ip}` : ""}`}</span>}
+                {item.exit && <span className={item.exit.via_proxy ? "exit-proxy" : "exit-direct"}>{`${item.exit.via_proxy ? "代理" : "直连"}${item.exit.country ? ` ${item.exit.country}` : ""}${item.exit.ip ? ` ${item.exit.ip}` : ""}`}</span>}
               </div></div>
             </div>
             <Quota item={item} />

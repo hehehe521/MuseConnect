@@ -368,6 +368,8 @@
 .profile-sub, .profile-row footer, .quota-details, .account-quota { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .profile-sub { margin-top: 5px; gap: 4px 12px; }
 .profile-sub [data-verified="true"] { color: var(--success); font-weight: 640; }
+.profile-sub .exit-direct { color: #60a5fa; font-weight: 620; }
+.profile-sub .exit-proxy { color: #fb923c; font-weight: 620; }
 .profile-actions { justify-content: end; gap: 4px; }
 .profile-actions button { min-height: 36px; min-width: 36px; white-space: nowrap; }
 .profile-actions > button:first-child:not([aria-label]) { padding-inline: 9px; }
