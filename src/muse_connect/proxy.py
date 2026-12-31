@@ -119,6 +119,20 @@ class ProxyTestResponse(BaseModel):
     results: list[ProxyProbeResult]
 
 
+class ExitInfo(BaseModel):
+    via_proxy: bool = False
+    ip: str | None = None
+    country: str | None = None
+    country_code: str | None = None
+
+
+_COUNTRY_ZH = {
+    "KR": "韩国", "JP": "日本", "US": "美国", "HK": "香港", "TW": "台湾",
+    "SG": "新加坡", "CN": "中国", "GB": "英国", "DE": "德国", "FR": "法国",
+    "NL": "荷兰", "CA": "加拿大", "AU": "澳大利亚", "IN": "印度", "RU": "俄罗斯",
+}
+
+
 class ProxyStatusSummary(BaseModel):
     enabled: bool
     proxy_only: bool
@@ -403,6 +417,7 @@ class ProxyManager:
         self._callbacks: list[ProxyChangeCallback] = []
         self._lock = asyncio.Lock()
         self._node_supervisor = NodeProxySupervisor(settings.data_dir / "node-proxy")
+        self._exit_cache: tuple[str, float, ExitInfo] | None = None
 
     @property
     def node_supervisor(self) -> NodeProxySupervisor:
@@ -641,6 +656,43 @@ class ProxyManager:
             source=self._source,
             services=views,
         )
+
+    async def exit_info(self, scope: ProxyScope | str = "muse") -> ExitInfo:
+        """Current exit IP/country for a scope, cached for 5 minutes.
+
+        Probe failures degrade to via_proxy/direct only, never raise.
+        """
+        try:
+            proxy_url = self.resolve(scope, target_url="https://ipwho.is/")
+        except ProxyError:
+            return ExitInfo(via_proxy=True)
+        cache_key = proxy_url or "direct"
+        now = time.monotonic()
+        if self._exit_cache and self._exit_cache[0] == cache_key and now < self._exit_cache[1]:
+            return self._exit_cache[2]
+        info = ExitInfo(via_proxy=bool(proxy_url))
+        ttl = 60.0
+        try:
+            async with httpx.AsyncClient(
+                proxy=proxy_url, trust_env=False, timeout=8.0
+            ) as client:
+                response = await client.get("https://ipwho.is/")
+            data = response.json()
+            if response.is_success and isinstance(data, dict) and data.get("success", True):
+                ip = data.get("ip")
+                code = data.get("country_code")
+                country = data.get("country")
+                info.ip = ip if isinstance(ip, str) and ip else None
+                info.country_code = code if isinstance(code, str) and code else None
+                info.country = (
+                    _COUNTRY_ZH.get(info.country_code or "")
+                    or (country if isinstance(country, str) and country else None)
+                )
+                ttl = 300.0
+        except Exception as exc:
+            logger.debug("Exit probe failed (%s)", type(exc).__name__)
+        self._exit_cache = (cache_key, now + ttl, info)
+        return info
 
     async def test_connectivity(
         self, candidate: ProxyUpdateRequest | None = None

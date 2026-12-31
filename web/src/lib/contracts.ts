@@ -73,6 +73,7 @@ export interface MuseAccount {
   quota: MuseQuota | null;
   quota_history: MuseQuota[];
   quota_error: string;
+  exit?: { via_proxy: boolean; ip: string | null; country: string | null; country_code: string | null };
 }
 
 export type FailoverStrategy = "priority" | "least_used" | "round_robin";

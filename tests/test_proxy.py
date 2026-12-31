@@ -957,3 +957,22 @@ def test_cli_inspects_persisted_proxy_and_fails_closed_using_it(tmp_path, monkey
     status = asyncio.run(main._check_gateway(settings))
     factory.assert_not_called()
     assert not status.connected and "总开关未启用" in status.last_error
+
+
+def test_exit_info_probes_and_caches(tmp_path, monkeypatch):
+    settings = isolated_settings(tmp_path, HTTPS_PROXY=_GLOBAL)
+    manager = ProxyManager(settings)
+    calls = []
+
+    async def handler(request, proxy):
+        calls.append(proxy)
+        return httpx.Response(
+            200,
+            json={"success": True, "ip": "203.0.113.7", "country": "South Korea", "country_code": "KR"},
+        )
+
+    _capture_http(monkeypatch, handler)
+    info = asyncio.run(manager.exit_info("muse"))
+    assert info.via_proxy and info.ip == "203.0.113.7" and info.country == "韩国"
+    again = asyncio.run(manager.exit_info("muse"))
+    assert again == info and len(calls) == 1

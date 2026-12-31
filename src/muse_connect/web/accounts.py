@@ -791,6 +791,7 @@ class AccountManager:
 
     async def list(self) -> list[dict]:
         records = await self._records()
+        exit_info = await self.proxy.exit_info("muse")
         result = []
         for key, record in records.items():
             workspace = self._open.get(key)
@@ -827,6 +828,7 @@ class AccountManager:
                     "quota": record.get("quota") if quota_matches else None,
                     "quota_history": record.get("quota_history", []) if quota_matches else [],
                     "quota_error": record.get("quota_error", "") if quota_matches else "",
+                    "exit": exit_info.model_dump(),
                 }
             )
         return result
