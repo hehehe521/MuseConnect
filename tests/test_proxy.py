@@ -976,3 +976,80 @@ def test_exit_info_probes_and_caches(tmp_path, monkeypatch):
     assert info.via_proxy and info.ip == "203.0.113.7" and info.country == "韩国"
     again = asyncio.run(manager.exit_info("muse"))
     assert again == info and len(calls) == 1
+
+
+def test_account_proxy_overrides_global_and_service_rule(tmp_path):
+    settings = isolated_settings(tmp_path, HTTPS_PROXY=_GLOBAL)
+    manager = ProxyManager(settings)
+    manager.set_account_rules(
+        {
+            "acct-a": ProxyServiceRule(mode="custom", url=_CUSTOM),
+            "acct-b": ProxyServiceRule(mode="direct"),
+        }
+    )
+    # Custom/direct account rules win over the global default for muse traffic.
+    assert manager.resolve("muse", target_url="https://muse.ai/", account="acct-a") == _CUSTOM
+    assert manager.resolve("muse", target_url="https://muse.ai/", account="acct-b") is None
+    # Accounts without a rule (and non-muse scopes) keep the global policy.
+    assert manager.resolve("muse", target_url="https://muse.ai/", account="acct-c") == _GLOBAL
+    assert manager.resolve("telegram", target_url="https://api.telegram.org/", account="acct-a") == _GLOBAL
+    # Account custom works even when the global switch is off.
+    manager._config.enabled = False
+    assert manager.resolve("muse", target_url="https://muse.ai/", account="acct-a") == _CUSTOM
+    assert manager.resolve("muse", target_url="https://muse.ai/", account="acct-c") is None
+
+
+def test_account_direct_blocked_by_proxy_only(tmp_path):
+    config = ProxyConfig(enabled=True, proxy_only=True, default_proxy=_GLOBAL)
+    with pytest.raises(ProxyRequiredError):
+        resolve_proxy_for_config(
+            config, "muse", target_url="https://muse.ai/",
+            account_rule=ProxyServiceRule(mode="direct"),
+        )
+    assert resolve_proxy_for_config(
+        config, "muse", target_url="https://muse.ai/",
+        account_rule=ProxyServiceRule(mode="custom", url=_CUSTOM),
+    ) == _CUSTOM
+
+
+def test_account_exit_info_is_per_account(tmp_path, monkeypatch):
+    settings = isolated_settings(tmp_path, HTTPS_PROXY=_GLOBAL)
+    manager = ProxyManager(settings)
+    manager.set_account_rules({"acct-b": ProxyServiceRule(mode="direct")})
+    seen = []
+
+    async def handler(request, proxy):
+        seen.append(proxy)
+        ip = "203.0.113.9" if proxy else "198.51.100.9"
+        return httpx.Response(
+            200, json={"success": True, "ip": ip, "country": "Japan", "country_code": "JP"}
+        )
+
+    _capture_http(monkeypatch, handler)
+    proxied = asyncio.run(manager.exit_info("muse", account="acct-a"))
+    direct = asyncio.run(manager.exit_info("muse", account="acct-b"))
+    assert proxied.via_proxy and proxied.ip == "203.0.113.9"
+    assert not direct.via_proxy and direct.ip == "198.51.100.9"
+    assert seen == [_GLOBAL, None]
+
+
+def test_account_node_links_sync_processes(tmp_path, monkeypatch):
+    settings = isolated_settings(tmp_path)
+    manager = ProxyManager(settings)
+    synced = []
+    monkeypatch.setattr(manager._node_supervisor, "sync", lambda links: synced.append(set(links)))
+    link = "hysteria2://fake-pass@node.example:443?sni=node.example"
+    manager.set_account_rules({"acct-a": ProxyServiceRule(mode="custom", url=link)})
+    assert synced[-1] == {link}
+    # Same link shared by two accounts stays one process; removal cleans up.
+    manager.set_account_rules(
+        {
+            "acct-a": ProxyServiceRule(mode="custom", url=link),
+            "acct-b": ProxyServiceRule(mode="custom", url=link),
+        }
+    )
+    assert synced[-1] == {link}
+    manager.set_account_rules({})
+    assert synced[-1] == set()
+    view = manager.account_view(ProxyServiceRule(mode="custom", url=link))
+    assert view.mode == "custom" and "fake-pass" not in view.url_masked and view.has_auth

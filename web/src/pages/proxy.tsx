@@ -90,7 +90,7 @@ function ProxyToggle({ label, checked, disabled, locked, describedBy, onChange }
   );
 }
 
-function ProxyUrlField({ id, label, value, masked, hasAuth, busy, error, onChange }: {
+export function ProxyUrlField({ id, label, value, masked, hasAuth, busy, error, onChange }: {
   id: string; label: string; value: string; masked: string; hasAuth: boolean; busy: boolean; error?: string;
   onChange: (value: string) => void;
 }) {

@@ -74,6 +74,7 @@ export interface MuseAccount {
   quota_history: MuseQuota[];
   quota_error: string;
   exit?: { via_proxy: boolean; ip: string | null; country: string | null; country_code: string | null };
+  proxy?: { mode: ProxyRouteMode; url_masked: string; has_auth: boolean };
 }
 
 export type FailoverStrategy = "priority" | "least_used" | "round_robin";

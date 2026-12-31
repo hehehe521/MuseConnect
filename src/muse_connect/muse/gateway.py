@@ -606,8 +606,10 @@ class MuseGateway(MuseClient):
         proxy_manager: ProxyManager | None = None,
         profile_cookie: str | None = None,
         expected_vm: str = "",
+        account_key: str = "default",
     ) -> None:
         self.settings = settings
+        self.account_key = account_key
         self._profile_cookie = profile_cookie
         self.login_expired = False
         self._expected_vm = expected_vm
@@ -665,7 +667,9 @@ class MuseGateway(MuseClient):
 
     def _resolve_proxy(self) -> str | None:
         try:
-            return self._proxy_manager.resolve("muse", target_url="https://muse.ai/")
+            return self._proxy_manager.resolve(
+                "muse", target_url="https://muse.ai/", account=self.account_key
+            )
         except (ProxyRequiredError, ProxyValidationError) as exc:
             raise MuseGatewayError(str(exc)) from exc
 
@@ -1020,6 +1024,7 @@ class MuseGateway(MuseClient):
         def reconnect() -> None:
             if (
                 self._gateway is not None
+                or self._profile_cookie
                 or self.settings.cookies_file.is_file()
                 or self.settings.muse_cookie.strip()
             ):

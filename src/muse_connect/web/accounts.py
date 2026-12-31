@@ -28,7 +28,12 @@ from muse_connect.muse.gateway import MuseGateway, _cookie_header, parse_cookie_
 from muse_connect.muse.mock import MockMuseGateway
 from muse_connect.muse.quota import QuotaAuthError, QuotaError, decode_quota, fetch_quota
 from muse_connect.muse.watcher import MuseWatcher, WatcherGateway
-from muse_connect.proxy import ProxyManager
+from muse_connect.proxy import (
+    ProxyManager,
+    ProxyServiceRule,
+    ProxyValidationError,
+    merge_masked_proxy_url,
+)
 from muse_connect.store import StateStore
 from muse_connect.web.routing import PRIMARY as PRIMARY
 from muse_connect.web.routing import Routing
@@ -104,6 +109,12 @@ class AccountManager:
         await self.routing.load()
         self.acp_owners = json.loads(await self.service.store.get_kv("acp:accounts") or "{}")
         records = await self._records()
+        self._sync_account_proxies(records)
+        if self._proxy_rule(records[PRIMARY]).mode != "default":
+            # The primary gateway may have connected before account rules loaded.
+            reload = getattr(self.service.muse, "reload_proxy", None)
+            if reload is not None:
+                await reload()
         await self.routing.prune(set(records))
         # The initial login can originate from cookies.txt or the environment.
         # Retain its identity across an expired handshake and subsequent renewal.
@@ -126,6 +137,7 @@ class AccountManager:
                 proxy_manager=self.proxy,
                 profile_cookie=login,
                 expected_vm=record["vm_id"],
+                account_key=key,
             )
             workspace = await self._workspace(key, gateway, yolo=record.get("yolo", False))
             self._open[key] = workspace
@@ -523,7 +535,11 @@ class AccountManager:
             gateway = MockMuseGateway(settings, profile_id=key)
             return gateway, await gateway.update_cookie(cookie)
         gateway = MuseGateway(
-            settings, proxy_manager=self.proxy, profile_cookie=cookie, expected_vm=expected
+            settings,
+            proxy_manager=self.proxy,
+            profile_cookie=cookie,
+            expected_vm=expected,
+            account_key=key or PRIMARY,
         )
         try:
             status = await gateway.verify_profile()
@@ -791,7 +807,11 @@ class AccountManager:
 
     async def list(self) -> list[dict]:
         records = await self._records()
-        exit_info = await self.proxy.exit_info("muse")
+        self._sync_account_proxies(records)
+        exits = await asyncio.gather(
+            *(self.proxy.exit_info("muse", account=key) for key in records)
+        )
+        exit_by_key = dict(zip(records, exits, strict=True))
         result = []
         for key, record in records.items():
             workspace = self._open.get(key)
@@ -828,7 +848,8 @@ class AccountManager:
                     "quota": record.get("quota") if quota_matches else None,
                     "quota_history": record.get("quota_history", []) if quota_matches else [],
                     "quota_error": record.get("quota_error", "") if quota_matches else "",
-                    "exit": exit_info.model_dump(),
+                    "exit": exit_by_key[key].model_dump(),
+                    "proxy": self.proxy.account_view(self._proxy_rule(record)).model_dump(),
                 }
             )
         return result
@@ -944,6 +965,76 @@ class AccountManager:
         ):
             raise HTTPException(409, "该账号正在处理请求，请稍后再试。")
 
+    @staticmethod
+    def _proxy_rule(record: dict) -> ProxyServiceRule:
+        raw = record.get("proxy")
+        if not isinstance(raw, dict):
+            return ProxyServiceRule()
+        try:
+            return ProxyServiceRule.model_validate(raw)
+        except ValueError:
+            return ProxyServiceRule()
+
+    def _sync_account_proxies(self, records: dict[str, dict]) -> None:
+        self.proxy.set_account_rules(
+            {key: self._proxy_rule(record) for key, record in records.items()}
+        )
+
+    def _candidate_proxy_rule(self, record: dict, body: dict) -> ProxyServiceRule:
+        mode = body.get("mode", "default")
+        if mode not in ("default", "direct", "custom"):
+            raise HTTPException(400, "代理模式仅支持跟随全局、直连或自定义。")
+        if mode != "custom":
+            return ProxyServiceRule(mode=mode)
+        raw_url = body.get("url", "")
+        if not isinstance(raw_url, str):
+            raise HTTPException(400, "请填写代理地址。")
+        existing = self._proxy_rule(record)
+        try:
+            url = merge_masked_proxy_url(raw_url, existing.url if existing.mode == "custom" else "")
+        except ProxyValidationError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if not url:
+            raise HTTPException(400, "选择了自定义代理，但未填写代理地址。")
+        return ProxyServiceRule(mode="custom", url=url)
+
+    async def test_proxy(self, key: str, body: dict) -> dict:
+        record = self._require(await self._records(), key)
+        rule = self._candidate_proxy_rule(record, body)
+        result = await self.proxy.test_account_proxy(rule)
+        return result.model_dump(mode="json")
+
+    async def set_proxy(self, key: str, body: dict) -> None:
+        async with self._lock:
+            records = await self._records()
+            record = self._require(records, key)
+            rule = self._candidate_proxy_rule(record, body)
+            if rule.mode == "default":
+                record.pop("proxy", None)
+            else:
+                record["proxy"] = rule.model_dump()
+            await self._write(records)
+            self._sync_account_proxies(records)
+        # Hot-reload only this account's connection onto the new proxy.
+        if key == PRIMARY:
+            client: Any = self.service.muse
+            reload = getattr(client, "reload_proxy", None)
+            if reload is not None:
+                await reload()
+            self.service.watcher.wake()
+        elif workspace := self._open.get(key):
+            reload = getattr(workspace.context.muse, "reload_proxy", None)
+            if reload is not None:
+                await reload()
+            workspace.context.watcher.wake()
+        await self.service.store.record_activity(
+            kind="network",
+            title="已更新账号代理",
+            detail=f"{record.get('label') or key}："
+            + {"default": "跟随全局", "direct": "直连", "custom": "自定义代理"}[rule.mode],
+            channel="web",
+        )
+
     async def rename(self, key: str, label: str):
         async with self._lock:
             records = await self._records()
@@ -967,6 +1058,7 @@ class AccountManager:
                 raise HTTPException(409, "此账号正在其他窗口使用，请先在该窗口切换账号或关闭页面。")
             del records[key]
             await self._write(records)
+            self._sync_account_proxies(records)
             await self.routing.prune(set(records))
             self._expired.discard(key)
             old = self._open.pop(key, None)
@@ -1056,7 +1148,7 @@ class AccountManager:
                         }
                     )
                 else:
-                    quota = await fetch_quota(cookie, self.proxy)
+                    quota = await fetch_quota(cookie, self.proxy, account=key)
             except QuotaError as exc:
                 quota, error = None, str(exc)
                 rejected = isinstance(exc, QuotaAuthError)

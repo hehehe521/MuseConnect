@@ -1889,3 +1889,4 @@ textarea.cookie-input { -webkit-text-security: disc; }
   .update-pill::before, .update-pill > span:first-child { display: none; }
   .update-pill .update-short { display: inline; }
 }
+.account-proxy-result { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }

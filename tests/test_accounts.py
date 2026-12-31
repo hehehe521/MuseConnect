@@ -275,3 +275,44 @@ def test_persistent_login_identity_and_quota(tmp_path, monkeypatch):
         assert data["label"] == "工作" and data["quota"] == b["quota"]
         assert client.post(path + "/verify", headers=HEADERS).status_code == 200
         assert client.get("/api/status", headers=select(key)).json()["gateway"]["vm_id"] == "vm-b"
+
+
+def test_account_proxy_setting_masked_and_persistent(tmp_path):
+    token = HEADERS["Authorization"].removeprefix("Bearer ")
+    settings = isolated_settings(tmp_path, ADMIN_TOKEN=token)
+    node_json = (
+        '{"host":"node.example","port":"443","type":"Hysteria2",'
+        '"password":"fake-node-pass","peer":"node.example"}'
+    )
+    with TestClient(build_runtime(settings)) as client:
+        key = login(client)
+        result = client.post(
+            f"/api/accounts/{key}/proxy", headers=HEADERS,
+            json={"mode": "custom", "url": node_json},
+        )
+        assert result.status_code == 200, result.text
+        assert "fake-node-pass" not in result.text
+        row = next(a for a in result.json()["accounts"] if a["id"] == key)
+        assert row["proxy"]["mode"] == "custom"
+        assert row["proxy"]["url_masked"] == "hysteria2://***@node.example:443"
+        assert row["proxy"]["has_auth"] is True
+        # Resubmitting the masked value keeps the stored password.
+        again = client.post(
+            f"/api/accounts/{key}/proxy", headers=HEADERS,
+            json={"mode": "custom", "url": row["proxy"]["url_masked"]},
+        )
+        assert again.status_code == 200, again.text
+        # Custom without an address and unknown modes are rejected.
+        assert client.post(
+            f"/api/accounts/{key}/proxy", headers=HEADERS, json={"mode": "custom", "url": ""}
+        ).status_code == 400
+        assert client.post(
+            f"/api/accounts/{key}/proxy", headers=HEADERS, json={"mode": "bogus"}
+        ).status_code == 400
+        # Stored in the account record (same DB the backup carries).
+        cleared = client.post(
+            f"/api/accounts/{key}/proxy", headers=HEADERS, json={"mode": "default"}
+        )
+        assert cleared.status_code == 200
+        row = next(a for a in cleared.json()["accounts"] if a["id"] == key)
+        assert row["proxy"] == {"mode": "default", "url_masked": "", "has_auth": False}

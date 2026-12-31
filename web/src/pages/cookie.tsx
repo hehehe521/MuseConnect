@@ -1,7 +1,7 @@
 import { useEffect, useState, type ClipboardEvent, type FormEvent } from "react";
 import {
   ArrowUpRight, Braces, ChevronRight, Chrome, Ellipsis, History, KeyRound, LoaderCircle,
-  MessageSquare, Monitor, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, X, Zap,
+  MessageSquare, Monitor, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, Waypoints, X, Zap,
 } from "lucide-react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { BouncyAccordion } from "@/components/motion/bouncy-accordion";
@@ -13,7 +13,8 @@ import { RoutingPanel } from "@/components/console/account-routing";
 import { Badge, Busy, PageHeading, Trouble, type Notify } from "@/components/console/primitives";
 import { useResource } from "@/hooks/use-resource";
 import { errorText, PRIMARY_ACCOUNT, type AccountResponse, type ConsoleApi } from "@/lib/api";
-import type { MuseAccount } from "@/lib/contracts";
+import type { MuseAccount, ProxyRouteMode, ProxyTestResponse } from "@/lib/contracts";
+import { ProxyUrlField } from "@/pages/proxy";
 import { stampLabel } from "@/lib/presentation";
 
 function Steps({ firefox }: { firefox?: boolean }) {
@@ -190,6 +191,89 @@ function AccountDialog({ editor, close, save, api, onBound }: {
   </Dialog.Root>;
 }
 
+const proxyModes = [
+  { id: "default", label: "跟随全局" }, { id: "direct", label: "直连" }, { id: "custom", label: "自定义" },
+] as const;
+
+function AccountProxyDialog({ account, close, api, onSaved, notify }: {
+  account: MuseAccount; close: () => void; api: ConsoleApi;
+  onSaved: (accounts: MuseAccount[]) => void; notify: Notify;
+}) {
+  const saved = account.proxy ?? { mode: "default" as ProxyRouteMode, url_masked: "", has_auth: false };
+  const [mode, setMode] = useState<ProxyRouteMode>(saved.mode);
+  const [url, setUrl] = useState(saved.url_masked);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<"save" | "test" | "">("");
+  const [result, setResult] = useState<ProxyTestResponse>();
+  const body = { mode, url: mode === "custom" ? url.trim() : "" };
+
+  async function run(action: "save" | "test") {
+    if (busy) return;
+    if (mode === "custom" && !url.trim()) { setError("请填写代理地址。"); return; }
+    setBusy(action);
+    setError("");
+    try {
+      if (action === "test") {
+        setResult(await api.testAccountProxy(account.id, body));
+      } else {
+        const response = await api.accountAction(account.id, "proxy", body);
+        onSaved(response.accounts);
+        notify({ title: `${accountName(account)} 的代理已保存并生效`, status: "success" });
+        close();
+      }
+    } catch (failure) {
+      setError(errorText(failure, action === "test" ? "连通性检测失败。" : "保存代理失败。"));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return <Dialog.Root open onOpenChange={(open) => { if (!open && !busy) close(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="proxy-dialog-overlay" />
+      <Dialog.Content className="panel proxy-dialog account-dialog" aria-describedby="account-proxy-desc">
+        <form className="account-form" onSubmit={(event) => { event.preventDefault(); void run("save"); }}>
+          <header><Dialog.Title>{accountName(account)} 的代理</Dialog.Title>
+            <Dialog.Close asChild><Button variant="ghost" size="icon" aria-label="关闭" disabled={!!busy}><X size={17} /></Button></Dialog.Close>
+          </header>
+          <Dialog.Description id="account-proxy-desc">
+            只影响这个账号的 Muse 连接、额度与媒体下载。自定义或直连优先于全局代理与 Muse 分服务规则；跟随全局则按网络代理页的设置走。保存后该账号自动重连。
+          </Dialog.Description>
+          <Tabs<ProxyRouteMode> value={mode} variant="segment" onValueChange={(next) => {
+            if (next !== mode) { setMode(next); setError(""); setResult(undefined); }
+          }}>
+            <TabsList aria-label="代理方式" className="login-methods">
+              {proxyModes.map(({ id, label }) => (
+                <TabsTrigger key={id} value={id} disabled={!!busy}>{label}</TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          {mode === "custom" && <ProxyUrlField id="account-proxy-url" label="自定义代理地址"
+            value={url} masked={saved.url_masked} hasAuth={saved.has_auth} busy={!!busy}
+            error={error || undefined} onChange={(value) => { setUrl(value); setError(""); setResult(undefined); }} />}
+          {mode !== "custom" && error && <p className="field-error" role="alert">{error}</p>}
+          {result && <div className="account-proxy-result" role="status">
+            <Badge tone={result.ok ? "success" : "danger"}>{result.ok ? "连通" : "探测失败"}</Badge>
+            {result.exit_ip && <span>出口 IP <code>{result.exit_ip}</code></span>}
+            {result.results.map((probe) => (
+              <span key={probe.target_url}>{probe.label}：{probe.detail}</span>
+            ))}
+          </div>}
+          <div className="proxy-dialog-actions">
+            <Button type="button" variant="outline" disabled={!!busy} onClick={() => void run("test")}>
+              {busy === "test" && <LoaderCircle size={16} className="motion-safe:animate-spin" />}测试连通性
+            </Button>
+            <Dialog.Close asChild><Button variant="outline" disabled={!!busy}>取消</Button></Dialog.Close>
+            <Button type="submit" disabled={!!busy}>
+              {busy === "save" && <LoaderCircle size={16} className="motion-safe:animate-spin" />}保存并生效
+            </Button>
+          </div>
+        </form>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
 export function CookiePage({ api, notify, accounts, mock, onUpdated, onRemoved, openChat, loginId, onLoginOpened }: {
   api: ConsoleApi; notify: Notify; accounts: Accounts; mock: boolean;
   loginId?: string; onLoginOpened: () => void;
@@ -200,6 +284,7 @@ export function CookiePage({ api, notify, accounts, mock, onUpdated, onRemoved, 
   const [refreshAll, setRefreshAll] = useState(false);
   const [historyId, setHistoryId] = useState("");
   const [toggling, setToggling] = useState("");
+  const [proxyAccount, setProxyAccount] = useState<MuseAccount>();
   const routes = useResource(api.getRouting);
   useEffect(() => {
     if (!loginId || !accounts.data) return;
@@ -344,6 +429,7 @@ export function CookiePage({ api, notify, accounts, mock, onUpdated, onRemoved, 
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content className="menu-surface account-menu profile-actions-menu" sideOffset={6} align="end" collisionPadding={10}>
                     <DropdownMenu.Item onSelect={() => setEditor({ action: "rename", account: item })}><Pencil size={15} />修改备注</DropdownMenu.Item>
+                    <DropdownMenu.Item onSelect={() => setProxyAccount(item)}><Waypoints size={15} />代理设置</DropdownMenu.Item>
                     {item.cookie_present && <DropdownMenu.Item onSelect={() => void verify(item.id)}><ShieldCheck size={15} />重新验证</DropdownMenu.Item>}
                     {item.cookie_present && <DropdownMenu.Item disabled={loading} onSelect={() => setEditor({ action: "login", account: item })}><KeyRound size={15} />更新登录</DropdownMenu.Item>}
                     {!primary && !active && <>
@@ -358,6 +444,7 @@ export function CookiePage({ api, notify, accounts, mock, onUpdated, onRemoved, 
             </div>
           </div>
           {(item.cookie_present || item.yolo_mode) && <footer>
+            <span>代理：{{ default: "跟随全局", direct: "直连", custom: "自定义" }[item.proxy?.mode ?? "default"]}</span>
             <Button variant="ghost" size="sm" className="yolo-switch" aria-pressed={item.yolo_mode}
               title={item.yolo_mode ? "关闭自动审批" : "自动批准此账号的全部请求"}
               disabled={busy || (item.expired && !item.yolo_mode)} onClick={() => void toggleYolo(item)}>
@@ -380,5 +467,8 @@ export function CookiePage({ api, notify, accounts, mock, onUpdated, onRemoved, 
     </div>
     {editor && <AccountDialog editor={editor} close={() => setEditor(undefined)} save={save} api={api}
       onBound={(result) => saved(result, editor.action)} />}
+    {proxyAccount && <AccountProxyDialog account={proxyAccount} api={api} notify={notify}
+      close={() => setProxyAccount(undefined)}
+      onSaved={(rows) => { accounts.update(() => rows); void accounts.refresh(); }} />}
   </div>;
 }

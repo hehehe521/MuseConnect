@@ -88,6 +88,14 @@ class ProxyConfigView(BaseModel):
     services: dict[ProxyScope, ProxyServiceRuleView]
 
 
+class AccountProxyView(BaseModel):
+    """One account's own proxy setting as shown in the console (masked)."""
+
+    mode: ProxyRouteMode = "default"
+    url_masked: str = ""
+    has_auth: bool = False
+
+
 class ProxyServiceUpdate(BaseModel):
     mode: ProxyRouteMode = "default"
     url: str = ""
@@ -230,6 +238,10 @@ def proxy_has_auth(raw: str) -> bool:
     return parsed.username is not None or parsed.password is not None
 
 
+def merge_masked_proxy_url(submitted: str, existing: str) -> str:
+    return _merge_masked_url(submitted, existing)
+
+
 def _merge_masked_url(submitted: str, existing: str) -> str:
     """Preserve stored password if user resubmits the unchanged masked URL."""
     cleaned = submitted.strip()
@@ -356,8 +368,16 @@ def resolve_proxy_for_config(
     *,
     target_url: str | None = None,
     supervisor: NodeProxySupervisor | None = None,
+    account_rule: ProxyServiceRule | None = None,
 ) -> str | None:
-    """Resolve effective proxy URL for a scope, enforcing proxy_only fail-closed semantics."""
+    """Resolve effective proxy URL for a scope, enforcing proxy_only fail-closed semantics.
+
+    Per-account rules apply to the muse scope only: an account set to
+    "direct" or "custom" overrides the global default and the muse service
+    rule for that account's own traffic. "default" follows the existing
+    global/service policy. proxy_only still fails closed: an account set to
+    direct is blocked rather than allowed to leak.
+    """
     if target_url:
         try:
             hostname = urlsplit(target_url).hostname or ""
@@ -377,6 +397,29 @@ def resolve_proxy_for_config(
                 return None
             if not config.proxy_only and _host_matches_no_proxy(hostname, config.no_proxy):
                 return None
+
+    if scope == "muse" and account_rule is not None and account_rule.mode != "default":
+        if account_rule.mode == "direct":
+            if config.proxy_only:
+                raise ProxyRequiredError(
+                    "已开启「仅走代理」模式，该账号设置为直连，已拦截直连请求。"
+                )
+            return None
+        # custom: independent of the global enabled switch
+        if not account_rule.url.strip():
+            if config.proxy_only:
+                raise ProxyRequiredError(
+                    "已开启「仅走代理」模式，但该账号的自定义代理未填写地址，已拦截直连请求。"
+                )
+            return None
+        try:
+            return _effective_proxy_url(account_rule.url, supervisor)
+        except (ProxyValidationError, ProxyError) as exc:
+            if config.proxy_only:
+                raise ProxyRequiredError(
+                    f"已开启「仅走代理」模式，但该账号代理配置无效（{exc}），已拦截直连请求。"
+                ) from None
+            raise
 
     rule = config.services.get(scope, ProxyServiceRule(mode="default"))
 
@@ -426,7 +469,8 @@ class ProxyManager:
         self._callbacks: list[ProxyChangeCallback] = []
         self._lock = asyncio.Lock()
         self._node_supervisor = NodeProxySupervisor(settings.data_dir / "node-proxy")
-        self._exit_cache: tuple[str, float, ExitInfo] | None = None
+        self._account_rules: dict[str, ProxyServiceRule] = {}
+        self._exit_cache: dict[str, tuple[float, ExitInfo]] = {}
 
     @property
     def node_supervisor(self) -> NodeProxySupervisor:
@@ -434,13 +478,38 @@ class ProxyManager:
 
     def _configured_node_links(self, config: ProxyConfig | None = None) -> set[str]:
         cfg = config or self._config
-        if not cfg.enabled and not cfg.proxy_only:
-            return set()
-        links = {cfg.default_proxy} if is_node_link(cfg.default_proxy) else set()
-        for rule in cfg.services.values():
+        links: set[str] = set()
+        if cfg.enabled or cfg.proxy_only:
+            if is_node_link(cfg.default_proxy):
+                links.add(cfg.default_proxy)
+            for rule in cfg.services.values():
+                if rule.mode == "custom" and is_node_link(rule.url):
+                    links.add(rule.url)
+        # Account-custom nodes run even when the global switch is off.
+        for rule in self._account_rules.values():
             if rule.mode == "custom" and is_node_link(rule.url):
                 links.add(rule.url)
         return links
+
+    def set_account_rules(self, rules: dict[str, ProxyServiceRule]) -> None:
+        """Replace the per-account proxy registry and sync node processes."""
+        self._account_rules = {
+            key: rule.model_copy() for key, rule in rules.items() if rule.mode != "default"
+        }
+        self._sync_node_processes()
+
+    def account_rule(self, account: str | None) -> ProxyServiceRule | None:
+        if not account:
+            return None
+        return self._account_rules.get(account)
+
+    def account_view(self, rule: ProxyServiceRule | None) -> AccountProxyView:
+        rule = rule or ProxyServiceRule()
+        return AccountProxyView(
+            mode=rule.mode,
+            url_masked=mask_proxy_url(rule.url) if rule.mode == "custom" else "",
+            has_auth=proxy_has_auth(rule.url) if rule.mode == "custom" else False,
+        )
 
     def _sync_node_processes(self) -> None:
         self._node_supervisor.sync(self._configured_node_links())
@@ -578,9 +647,21 @@ class ProxyManager:
             except Exception as exc:
                 logger.warning("Proxy hot-reload listener failed (%s)", type(exc).__name__)
 
-    def resolve(self, scope: ProxyScope | str, *, target_url: str | None = None) -> str | None:
+    def resolve(
+        self,
+        scope: ProxyScope | str,
+        *,
+        target_url: str | None = None,
+        account: str | None = None,
+        account_rule: ProxyServiceRule | None = None,
+    ) -> str | None:
+        rule = account_rule if account_rule is not None else self.account_rule(account)
         return resolve_proxy_for_config(
-            self._config, scope, target_url=target_url, supervisor=self._node_supervisor
+            self._config,
+            scope,
+            target_url=target_url,
+            supervisor=self._node_supervisor,
+            account_rule=rule,
         )
 
     def httpx_client_kwargs(
@@ -666,19 +747,22 @@ class ProxyManager:
             services=views,
         )
 
-    async def exit_info(self, scope: ProxyScope | str = "muse") -> ExitInfo:
-        """Current exit IP/country for a scope, cached for 5 minutes.
+    async def exit_info(
+        self, scope: ProxyScope | str = "muse", *, account: str | None = None
+    ) -> ExitInfo:
+        """Current exit IP/country for a scope/account, cached for 5 minutes.
 
         Probe failures degrade to via_proxy/direct only, never raise.
         """
         try:
-            proxy_url = self.resolve(scope, target_url="https://ipwho.is/")
+            proxy_url = self.resolve(scope, target_url="https://ipwho.is/", account=account)
         except ProxyError:
             return ExitInfo(via_proxy=True)
         cache_key = proxy_url or "direct"
         now = time.monotonic()
-        if self._exit_cache and self._exit_cache[0] == cache_key and now < self._exit_cache[1]:
-            return self._exit_cache[2]
+        cached = self._exit_cache.get(cache_key)
+        if cached and now < cached[0]:
+            return cached[1]
         info = ExitInfo(via_proxy=bool(proxy_url))
         ttl = 60.0
         try:
@@ -700,8 +784,73 @@ class ProxyManager:
                 ttl = 300.0
         except Exception as exc:
             logger.debug("Exit probe failed (%s)", type(exc).__name__)
-        self._exit_cache = (cache_key, now + ttl, info)
+        self._exit_cache[cache_key] = (now + ttl, info)
         return info
+
+    async def test_account_proxy(self, rule: ProxyServiceRule) -> ProxyTestResponse:
+        """Probe one account proxy rule (candidate, not yet saved)."""
+        if rule.mode == "custom" and is_node_link(rule.url):
+            self._node_supervisor.sync(self._configured_node_links() | {rule.url})
+        probes = [
+            ("Muse.ai 上游", "https://muse.ai/", False),
+            ("代理出口 IP 检测", "https://api.ipify.org?format=json", True),
+        ]
+
+        async def run_probe(label: str, url: str, parse_ip: bool) -> ProxyProbeResult:
+            try:
+                proxy_url = self.resolve("muse", target_url=url, account_rule=rule)
+            except (ProxyRequiredError, ProxyError) as exc:
+                return ProxyProbeResult(
+                    scope="muse", label=label, target_url=url,
+                    ok=False, via_proxy=False, detail=str(exc),
+                )
+            masked = mask_proxy_url(rule.url) if rule.mode == "custom" else ""
+            started = time.perf_counter()
+            try:
+                async with httpx.AsyncClient(
+                    proxy=proxy_url, trust_env=False, timeout=10.0, follow_redirects=True
+                ) as client:
+                    response = await client.get(url)
+                latency_ms = max(1, int((time.perf_counter() - started) * 1000))
+                exit_ip: str | None = None
+                if parse_ip and response.is_success:
+                    try:
+                        data = response.json()
+                        if isinstance(data, dict) and isinstance(data.get("ip"), str):
+                            exit_ip = data["ip"]
+                    except ValueError:
+                        pass
+                ok = response.status_code < 500
+                detail = (
+                    f"HTTP {response.status_code} · 出口 IP {exit_ip}"
+                    if exit_ip
+                    else f"HTTP {response.status_code} · {'经由代理连通' if proxy_url else '直连连通'}"
+                )
+                return ProxyProbeResult(
+                    scope="muse", label=label, target_url=url, ok=ok,
+                    via_proxy=bool(proxy_url), proxy_masked=masked,
+                    status_code=response.status_code, latency_ms=latency_ms,
+                    exit_ip=exit_ip, detail=detail,
+                )
+            except Exception as exc:
+                latency_ms = max(1, int((time.perf_counter() - started) * 1000))
+                return ProxyProbeResult(
+                    scope="muse", label=label, target_url=url, ok=False,
+                    via_proxy=bool(proxy_url), proxy_masked=masked,
+                    latency_ms=latency_ms, detail=f"连接失败（{type(exc).__name__}）",
+                )
+
+        try:
+            results = list(await asyncio.gather(*(run_probe(*probe) for probe in probes)))
+        finally:
+            self._sync_node_processes()
+        exit_ip = next((r.exit_ip for r in results if r.exit_ip), None)
+        return ProxyTestResponse(
+            ok=all(r.ok for r in results),
+            proxy_only=self._config.proxy_only,
+            exit_ip=exit_ip,
+            results=results,
+        )
 
     async def test_connectivity(
         self, candidate: ProxyUpdateRequest | None = None

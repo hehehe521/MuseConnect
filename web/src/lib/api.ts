@@ -12,7 +12,7 @@ export const TOKEN_KEY = "muse_connect_admin_token";
 export const ACCOUNT_KEY = "muse_connect_profile";
 export const LOG_LIMIT = 1000;
 export const PRIMARY_ACCOUNT = "default";
-export type AccountAction = "verify" | "quota" | "login" | "rename" | "remove" | "yolo";
+export type AccountAction = "verify" | "quota" | "login" | "rename" | "remove" | "yolo" | "proxy";
 export type AccountResponse = { id: string; accounts: MuseAccount[] };
 export type ChatAction = "rename" | "pin" | "unpin" | "archive" | "unarchive";
 
@@ -190,6 +190,8 @@ export function createApi(token: string, accountId = PRIMARY_ACCOUNT) {
     addAccount: (label: string, cookie: string) => post<AccountResponse>("/api/accounts", { label, cookie }),
     accountAction: (id: string, action: AccountAction, body: object = {}) =>
       post<AccountResponse>(`/api/accounts/${encodeURIComponent(id)}/${action}`, body),
+    testAccountProxy: (id: string, body: object) =>
+      post<ProxyTestResponse>(`/api/accounts/${encodeURIComponent(id)}/proxy/test`, body),
     status: (signal?: AbortSignal) => get<Status>("/api/status", signal),
     reconnectGateway: () => post<{ ok: boolean; gateway: GatewayStatus }>("/api/gateway/reconnect", {}),
     getSettings: (signal?: AbortSignal) => get<SettingsView>("/api/settings", signal),
