@@ -1031,7 +1031,13 @@ def create_app(
                 path.unlink(missing_ok=True)
                 raise TTSError("语音合成返回了空音频。", provider=tts.provider_name())
             audio = {
-                "audio_url": f"/api/media/{quote(path.name, safe='')}",
+                # TTS settings and preview files are global (primary account).
+                # Name the owner explicitly so the console does not rewrite
+                # the URL to whichever account is currently selected.
+                "audio_url": (
+                    f"/api/media/{quote(path.name, safe='')}"
+                    f"?account={quote(PRIMARY, safe='')}"
+                ),
                 "mime_type": "audio/mpeg",
                 "size_bytes": size,
             }

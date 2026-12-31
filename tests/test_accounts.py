@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from muse_cli import gateway as sdk
 
 from muse_connect.main import build_runtime
+from muse_connect.media import tts
 from muse_connect.muse import quota
 from muse_connect.muse.quota import QuotaError, decode_quota
 from tests.test_muse import Wire
@@ -89,6 +90,36 @@ def test_admin_only_and_account_isolation(tmp_path):
             client.post("/api/chat/send", headers=other, json={"text": "stale"}).status_code == 404
         )
         assert "stale" not in client.get("/api/chats/messages", headers=HEADERS).text
+
+
+def test_tts_preview_from_nonprimary_account_downloads_from_primary_media(tmp_path, monkeypatch):
+    audio = b"ID3nonprimary-preview"
+
+    async def save(path):
+        with open(path, "wb") as output:
+            output.write(audio)
+
+    communicate = Mock()
+    communicate.return_value.save = AsyncMock(side_effect=save)
+    monkeypatch.setattr(tts.edge_tts, "Communicate", communicate)
+
+    app = build_runtime(isolated_settings(tmp_path, ADMIN_TOKEN="local-test"))
+    with TestClient(app) as client:
+        key = login(client)
+        preview = client.post(
+            "/api/settings/tts/test", headers=select(key), json={"text": "试听"}
+        )
+        assert preview.status_code == 200, preview.text
+        result = preview.json()
+        assert result["ok"]
+        # The preview belongs to the global/primary media directory. The
+        # explicit owner prevents the frontend from rewriting this URL to
+        # the selected non-primary account, where the file does not exist.
+        assert result["audio_url"].endswith(".mp3?account=default")
+        download = client.get(result["audio_url"], headers=HEADERS)
+        assert download.status_code == 200 and download.content == audio
+        media_path = result["audio_url"].split("?", 1)[0]
+        assert client.get(media_path, params={"account": key}, headers=HEADERS).status_code == 404
 
 
 @pytest.mark.parametrize("used", [0, 3.5, "16", 100, 101])

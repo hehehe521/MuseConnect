@@ -313,7 +313,7 @@ def test_tts_settings_hot_reload_and_preview_returns_downloadable_mp3(runtime, m
     }
     assert isinstance(result["duration_ms"], int) and result["duration_ms"] >= 0
     assert result["audio_url"].startswith("/api/media/tts-") and result["audio_url"].endswith(
-        ".mp3"
+        ".mp3?account=default"
     )
     download = client.get(result["audio_url"])
     assert download.status_code == 200 and download.content == audio
