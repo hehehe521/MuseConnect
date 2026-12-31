@@ -501,8 +501,19 @@ def shadowrocket_json_to_link(raw: str) -> str:
 
     if scheme in {"vless", "trojan"}:
         credential = uuid if scheme == "vless" else password
-        if scheme == "vless" and not credential:
-            credential = password
+        if scheme == "vless":
+            # Shadowrocket stores the VLESS UUID in "password"; its "uuid"
+            # field is a node identifier and may not be a valid UUID.
+            def _is_uuid(value: str) -> bool:
+                parts = value.split("-")
+                return [len(p) for p in parts] == [8, 4, 4, 4, 12] and all(
+                    all(c in "0123456789abcdefABCDEF" for c in p) for p in parts
+                )
+
+            if _is_uuid(password) and not _is_uuid(credential):
+                credential = password
+            if not credential:
+                credential = password
         if not credential:
             missing = "UUID（uuid）" if scheme == "vless" else "密码（password）"
             raise NodeProxyError(f"小火箭 {scheme} 节点 JSON 缺少{missing}。")
@@ -515,6 +526,8 @@ def shadowrocket_json_to_link(raw: str) -> str:
             proto_param = _sr_str(fields, "protoParam")
             if not flow and "xtls" in proto_param:
                 flow = proto_param
+            if not flow and _sr_str(fields, "xtls") in {"2", "vision", "xtls-rprx-vision"}:
+                flow = "xtls-rprx-vision"
             if flow:
                 params["flow"] = flow
             if public_key:

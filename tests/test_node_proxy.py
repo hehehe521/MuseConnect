@@ -177,6 +177,18 @@ def test_shadowrocket_vless_reality_and_ws_json():
     assert outbound["transport"]["headers"] == {"Host": "cdn.example.com"}
 
 
+def test_shadowrocket_vless_password_uuid_and_xtls_vision_json():
+    # Shadowrocket puts the VLESS UUID in "password" and a node id in
+    # "uuid"; xtls=2 means xtls-rprx-vision flow.
+    link = validate_proxy_url(_sr_json(
+        type="VLESS", password=UUID, uuid="not-a-uuid", xtls=2,
+        publicKey="FAKEPUBLICKEY", shortId="abcd",
+    ))
+    outbound = parse_node_link(link)
+    assert outbound["uuid"] == UUID
+    assert outbound["flow"] == "xtls-rprx-vision"
+
+
 def test_shadowrocket_vmess_ws_json():
     link = validate_proxy_url(_sr_json(
         type="VMess", method="aes-128-gcm", alterId="0",
