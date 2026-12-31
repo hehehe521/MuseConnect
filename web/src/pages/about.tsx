@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArchiveRestore, ArrowRight, CircleAlert, CircleCheck, Code2, Copy, DatabaseBackup, Download,
-  ExternalLink, FlaskConical, Github, History, LoaderCircle, Plus, RefreshCw, Rocket, Server,
+  ExternalLink, FlaskConical, Github, History, LoaderCircle, Plus, Power, RefreshCw, Rocket, Server,
   Settings, ShieldCheck, Terminal, Trash2, Upload,
 } from "lucide-react";
 import { AlertDialog, RadioGroup } from "radix-ui";
@@ -12,7 +12,7 @@ import { copyText } from "@/components/console/copy";
 import { Badge, Busy, Mark, PageHeading, Trouble, type Notify } from "@/components/console/primitives";
 import { Button, ButtonLink } from "@/components/motion/button/base";
 import { useResource, type Resource } from "@/hooks/use-resource";
-import { errorText, health, type ConsoleApi } from "@/lib/api";
+import { ApiError, errorText, health, type ConsoleApi } from "@/lib/api";
 import { channelLabel } from "@/lib/channels";
 import type {
   AboutInfo, BackupInfo, DeployMode, ImChannel, UpdateChannel, UpdateCheckResult, UpdateJobStatus, UpdateStrategy,
@@ -447,6 +447,8 @@ function BackupPanel({ api, notify, backups }: {
   const [busy, setBusy] = useState("");
   const [removing, setRemoving] = useState<BackupInfo>();
   const [restoring, setRestoring] = useState<BackupInfo>();
+  const [confirmRestart, setConfirmRestart] = useState(false);
+  const [restartMessage, setRestartMessage] = useState("");
   const [restoreResult, setRestoreResult] = useState<{
     filename: string; preBackupId: string | null; restoredFiles: number;
   }>();
@@ -519,6 +521,47 @@ function BackupPanel({ api, notify, backups }: {
     }
   }
 
+  async function restart() {
+    setConfirmRestart(false);
+    setBusy("restart");
+    setRestartMessage("正在重启服务，等待恢复连接。");
+    try {
+      await api.restartService();
+    } catch (error) {
+      // 409: a restart is already under way; status 0: the service went
+      // down before answering. Either way, fall through to polling.
+      if (!(error instanceof ApiError) || (error.status !== 409 && error.status !== 0)) {
+        setBusy("");
+        setRestartMessage("");
+        notify({ title: errorText(error, "重启服务失败。"), status: "error" });
+        return;
+      }
+    }
+    let sawDown = false;
+    let recoveries = 0;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await new Promise((resolve) => { window.setTimeout(resolve, 1500); });
+      try {
+        await health();
+        recoveries += 1;
+        // Recovered after going down, or still answering well past the
+        // expected restart window (downtime too brief to observe).
+        if ((sawDown && recoveries >= 2) || attempt >= 10) {
+          setRestartMessage("服务已恢复，正在重新加载控制台。");
+          notify({ title: "服务已重启", status: "success" });
+          window.setTimeout(() => location.reload(), 1000);
+          return;
+        }
+      } catch {
+        sawDown = true;
+        recoveries = 0;
+        setRestartMessage("服务正在重启，等待恢复连接。");
+      }
+    }
+    setBusy("");
+    setRestartMessage("等待服务重启超时，请稍后手动刷新页面。");
+  }
+
   async function remove(backup: BackupInfo) {
     setBusy(backup.backup_id);
     try {
@@ -553,6 +596,11 @@ function BackupPanel({ api, notify, backups }: {
           onClick={() => void create()}>
           {busy === "create" ? <LoaderCircle className="gc-spin" size={14} /> : <Plus size={14} />}立即创建备份
         </Button>
+        <Button size="sm" variant="outline" className="action-button" disabled={!!busy}
+          onClick={() => setConfirmRestart(true)}>
+          {busy === "restart" ? <LoaderCircle className="gc-spin" size={14} /> : <Power size={14} />}
+          {busy === "restart" ? "正在重启" : "重启服务"}
+        </Button>
       </div>
     </header>
     <div className="about-backup-create">
@@ -567,6 +615,14 @@ function BackupPanel({ api, notify, backups }: {
     {restoreResult && <p className="about-backup-status" role="status">
       已从 {restoreResult.filename} 恢复 {restoreResult.restoredFiles} 个文件
       {restoreResult.preBackupId ? `，恢复前快照 ${restoreResult.preBackupId}` : ""}。请重启 MuseConnect 使其生效。
+      <Button size="sm" variant="outline" className="action-button" disabled={!!busy}
+        onClick={() => setConfirmRestart(true)}>
+        <Power size={13} aria-hidden="true" />立即重启
+      </Button>
+    </p>}
+    {restartMessage && <p className="about-backup-status" role="status">
+      {busy === "restart" && <LoaderCircle className="gc-spin" size={13} aria-hidden="true" />}
+      {restartMessage}
     </p>}
     {!!backups.error && <div className="about-upgrade-section">
       <Trouble retry={() => void backups.refresh()}>{errorText(backups.error, "读取备份列表失败。")}</Trouble>
@@ -626,6 +682,23 @@ function BackupPanel({ api, notify, backups }: {
             <AlertDialog.Cancel asChild><Button variant="outline">取消</Button></AlertDialog.Cancel>
             <AlertDialog.Action asChild>
               <Button disabled={!!busy} onClick={() => { if (restoring) void restore(restoring); }}>恢复</Button>
+            </AlertDialog.Action>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
+    <AlertDialog.Root open={confirmRestart} onOpenChange={setConfirmRestart}>
+      <AlertDialog.Portal>
+        <AlertDialog.Overlay className="proxy-dialog-overlay" />
+        <AlertDialog.Content className="panel proxy-dialog">
+          <AlertDialog.Title>重启服务？</AlertDialog.Title>
+          <AlertDialog.Description>
+            MuseConnect 会短暂不可用，随后自动恢复；恢复备份后需要重启才能生效。
+          </AlertDialog.Description>
+          <div className="proxy-dialog-actions">
+            <AlertDialog.Cancel asChild><Button variant="outline">取消</Button></AlertDialog.Cancel>
+            <AlertDialog.Action asChild>
+              <Button disabled={!!busy} onClick={() => void restart()}>重启</Button>
             </AlertDialog.Action>
           </div>
         </AlertDialog.Content>

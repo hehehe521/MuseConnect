@@ -263,6 +263,7 @@ export function createApi(token: string, accountId = PRIMARY_ACCOUNT) {
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     },
     deleteBackup: (backupId: string) => remove<{ ok: boolean }>(`/api/system/backups/${encodeURIComponent(backupId)}`),
+    restartService: () => post<{ ok: boolean; restarting: boolean }>("/api/system/restart", {}),
     groups: async (includeArchived = false, signal?: AbortSignal) => {
       const result = await get<GroupChat[] | { groups: GroupChat[] }>(
         `/api/groups?include_archived=${includeArchived ? "true" : "false"}`, signal);

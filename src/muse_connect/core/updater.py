@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import stat
 import sys
@@ -1237,6 +1238,10 @@ class UpdateBusyError(RuntimeError):
     """Raised when an online update is already in progress."""
 
 
+def _raise_shutdown_signal() -> None:
+    signal.raise_signal(signal.SIGTERM if os.name == "posix" else signal.SIGINT)
+
+
 class OnlineUpdateManager:
     """Run hot backups, native self-updates, or configured updater webhooks."""
 
@@ -1256,6 +1261,7 @@ class OnlineUpdateManager:
         self._backups = backups or BackupManager(settings)
         self._timeout = timeout
         self._restart_callback = restart_callback
+        self._restart_scheduled = False
         self._status = UpdateJobStatus(state="idle", deploy_mode=detect_deploy_mode())
         self._running = False
         self._subscribers: set[asyncio.Queue[UpdateJobStatus]] = set()
@@ -1271,6 +1277,26 @@ class OnlineUpdateManager:
 
     def set_restart_callback(self, callback: Callable[[], None] | None) -> None:
         self._restart_callback = callback
+
+    def request_restart(self, delay_seconds: float = 1.0) -> bool:
+        """Schedule a graceful process restart; False if one is already pending.
+
+        The delay lets the HTTP response reach the caller before shutdown
+        begins. With the ``muse-connect run`` entrypoint the callback flags a
+        re-exec after uvicorn stops; without it, raising SIGTERM/SIGINT lets
+        the container runtime (restart: unless-stopped) bring the service
+        back, while a bare local process simply exits.
+        """
+        if self._restart_scheduled:
+            return False
+        callback = self._restart_callback or _raise_shutdown_signal
+        try:
+            asyncio.get_running_loop().call_later(delay_seconds, callback)
+        except RuntimeError:
+            return False
+        self._restart_scheduled = True
+        _LOG.info("已收到重启请求，%.1f 秒后重启服务。", delay_seconds)
+        return True
 
     def subscribe(self) -> asyncio.Queue[UpdateJobStatus]:
         queue: asyncio.Queue[UpdateJobStatus] = asyncio.Queue(maxsize=64)
@@ -1758,10 +1784,11 @@ class OnlineUpdateManager:
 
     def _schedule_restart(self) -> None:
         callback = self._restart_callback
-        if callback is None:
+        if callback is None or self._restart_scheduled:
             return
         with suppress(RuntimeError):
             asyncio.get_running_loop().call_later(0.8, callback)
+            self._restart_scheduled = True
 
     async def _trigger(
         self, url: str, status: UpdateJobStatus, backup_id: str | None

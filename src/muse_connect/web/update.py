@@ -24,6 +24,7 @@ from muse_connect.models import UpdateChannel
 
 _HEARTBEAT_SECONDS = 15.0
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
+_RESTART_DELAY_SECONDS = 1.0
 
 
 class UpdateApplyRequest(BaseModel):
@@ -104,6 +105,12 @@ def create_update_router(
                 "Referrer-Policy": "no-referrer",
             },
         )
+
+    @router.post("/restart", dependencies=admin)
+    async def restart_service() -> dict[str, Any]:
+        if not update_manager.request_restart(_RESTART_DELAY_SECONDS):
+            raise HTTPException(409, "服务正在重启。")
+        return {"ok": True, "restarting": True}
 
     @router.get("/backups", dependencies=admin)
     async def list_backups() -> dict[str, Any]:

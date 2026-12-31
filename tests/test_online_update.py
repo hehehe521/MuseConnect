@@ -11,6 +11,7 @@ import os
 import sqlite3
 import stat
 import tarfile
+import time
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -913,6 +914,46 @@ def test_backup_upload_route_validates_and_normalizes_filename(
     )
     assert too_big.status_code == 413
     assert {path.name for path in manager.backups.backups_dir.iterdir()} == before
+
+
+def test_restart_route_requires_admin_and_schedules_once(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(update_web, "_RESTART_DELAY_SECONDS", 0.05)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    client, manager, _ = _client(settings, monkeypatch)
+    calls: list[str] = []
+    manager.set_restart_callback(lambda: calls.append("restart"))
+
+    with client:
+        restarted = client.post("/api/system/restart")
+        assert restarted.status_code == 200, restarted.text
+        assert restarted.json() == {"ok": True, "restarting": True}
+        duplicate = client.post("/api/system/restart")
+        assert duplicate.status_code == 409
+        # Let the delayed callback fire; it must run exactly once.
+        time.sleep(0.3)
+    assert calls == ["restart"]
+
+    denied_manager = OnlineUpdateManager(settings, ProxyManager(settings))
+    denied_calls: list[str] = []
+    denied_manager.set_restart_callback(lambda: denied_calls.append("restart"))
+
+    def deny() -> None:
+        raise HTTPException(401, "需要管理员令牌。")
+
+    app = FastAPI()
+    app.include_router(
+        create_update_router(
+            denied_manager,
+            object(),  # type: ignore[arg-type]
+            deny,
+            deny,
+        )
+    )
+    assert TestClient(app).post("/api/system/restart").status_code == 401
+    assert denied_calls == []
+    assert denied_manager._restart_scheduled is False
 
 
 async def test_update_events_stream_starts_with_current_status(settings: Settings) -> None:
