@@ -49,6 +49,7 @@ struct AccountsView: View {
                         .padding(.vertical, 12)
                     }
                     .refreshable { await load() }
+                }
             }
             .navigationTitle("账号")
             .toolbar {
