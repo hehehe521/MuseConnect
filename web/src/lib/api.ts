@@ -5,7 +5,7 @@ import type {
   MuseAccount, MuseActivityInfo, RoutingChange, MuseConnectorInfo, MuseFileInfo, MuseGoalInfo, MuseMailInfo, MuseMessage,
   MuseSearchHit, MuseSession, MuseTaskInfo, OrchestrationMode, OutputSyncMode, ProactivePushConfig, ProxyConfigView, ProxyTestResponse, ProxyUpdateRequest,
   PushConfigResponse, PushPollNowResponse, PushSendRequest, PushSendResponse, ReplyStrategy, SessionId, SettingsUpdateResponse,
-  SettingsView, Status, TelegramSyncCommandsResponse, TTSTestResponse, UpdateChannel, UpdateCheckResult, UpdateJobStatus,
+  SettingsView, Status, TelegramSyncCommandsResponse, TTSTestResponse, UpdateChannel, UpdateCheckResult, UpdateJobStatus, VmScreenStatus,
 } from "./contracts";
 
 export const TOKEN_KEY = "muse_connect_admin_token";
@@ -173,6 +173,20 @@ export function createApi(token: string, accountId = PRIMARY_ACCOUNT) {
     confirmBrowserLogin: (ticket: string, label: string) =>
       browserLogin<AccountResponse>("confirm", ticket, { label }),
     cancelBrowserLogin: (ticket: string) => browserLogin("cancel", ticket),
+    vmScreenStart: (taskId?: string) => post<VmScreenStatus>(
+      `/api/vm-screen/start${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`, {}),
+    vmScreenStatus: (signal?: AbortSignal) => get<VmScreenStatus>("/api/vm-screen/status", signal),
+    vmScreenTakeover: () => post<VmScreenStatus>("/api/vm-screen/takeover", {}),
+    vmScreenRelease: (closeBrowser: boolean) =>
+      post<VmScreenStatus>("/api/vm-screen/release", { close_browser: closeBrowser }),
+    vmScreenClipboard: (text: string) =>
+      post<{ ok: boolean; length: number }>("/api/vm-screen/clipboard", { text }),
+    vmScreenWsUrl: (sessionToken: string) => {
+      // The session token rides in the path; never attach the admin token here.
+      const url = new URL(`/api/vm-screen/ws/${encodeURIComponent(sessionToken)}`, location.origin);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      return url.toString();
+    },
     addAccount: (label: string, cookie: string) => post<AccountResponse>("/api/accounts", { label, cookie }),
     accountAction: (id: string, action: AccountAction, body: object = {}) =>
       post<AccountResponse>(`/api/accounts/${encodeURIComponent(id)}/${action}`, body),

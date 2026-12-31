@@ -76,6 +76,7 @@ from muse_connect.web.browser_login import BrowserLogins
 from muse_connect.web.diagnostics import MAX_EVENTS, support_report
 from muse_connect.web.group_chat import create_group_chat_router
 from muse_connect.web.update import create_update_router
+from muse_connect.web.vm_screen import create_vm_screen_router
 
 if TYPE_CHECKING:
     from muse_connect.channels.onebot_v11 import OneBotV11Adapter
@@ -499,6 +500,7 @@ def create_app(
                 update_manager.stop_background_checks()
                 await group_chat.close()
                 await browser_logins.close()
+                await vm_screen.close()
                 await accounts.close()
 
     app = FastAPI(
@@ -534,6 +536,9 @@ def create_app(
             if stream_tickets.verify(ticket, scope=required_scope):
                 return
         verify_admin_request(request, settings, allow_query_token=True)
+
+    vm_screen_router, vm_screen = create_vm_screen_router(accounts, require_admin)
+    app.state.vm_screen = vm_screen
 
     api = APIRouter(prefix="/api", dependencies=[Depends(require_admin)])
     api.include_router(browser_logins.router())
@@ -2093,6 +2098,8 @@ def create_app(
     app.include_router(
         create_group_chat_router(group_chat, accounts, settings, require_admin, require_stream_admin)
     )
+    app.include_router(vm_screen_router)
+    app.websocket("/api/vm-screen/ws/{token}")(vm_screen.websocket)
     app.include_router(
         compat_routes.public_router(
             compat,

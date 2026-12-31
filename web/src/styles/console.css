@@ -426,6 +426,47 @@
 .login-screen { position: relative; overflow: hidden; border-radius: var(--radius-xl); border: 0.5px solid var(--border); background: var(--neutral-3); }
 .login-screen-view { width: 100%; aspect-ratio: 4 / 3; max-height: max(230px, calc(100dvh - 252px)); }
 .login-screen-status { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 14px; background: var(--muted); }
+.vm-screen-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+.vm-screen-main, .vm-screen-side { display: grid; gap: 16px; min-width: 0; }
+.vm-screen { position: relative; overflow: hidden; width: 100%; aspect-ratio: 16 / 9; border-radius: var(--radius-xl); border: 0.5px solid var(--border); background: var(--neutral-3); }
+.vm-screen-view { position: absolute; inset: 0; }
+.vm-screen-view canvas { outline: none; }
+.vm-screen-overlay { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 14px; background: var(--muted); }
+.vm-screen-empty { position: absolute; inset: 0; display: grid; justify-items: center; align-content: center; gap: 12px; padding: 24px 16px; text-align: center; color: var(--muted-foreground); font-size: 14px; }
+.vm-screen-empty p { margin: 0; max-width: 420px; line-height: 1.6; }
+.vm-screen-controls, .vm-screen-clipboard, .vm-screen-meta, .vm-screen-tasks { padding: 16px; }
+.vm-screen-control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.vm-screen-checkbox { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; cursor: pointer; }
+.vm-screen-checkbox input { width: 16px; height: 16px; accent-color: var(--primary); }
+.vm-screen-hint { margin: 10px 0 0; color: var(--muted-foreground); font-size: 13px; line-height: 1.6; }
+.vm-screen-clipboard { display: grid; gap: 10px; }
+.vm-screen-clipboard label { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 700; }
+.vm-screen-clipboard textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 9px 10px; border: 0.5px solid var(--border-strong); border-radius: var(--radius-nested); background: var(--background); color: var(--foreground); font: inherit; font-size: 14px; line-height: 1.55; }
+.vm-screen-clipboard textarea:focus-visible { border-color: var(--ring); outline: none; }
+.vm-screen-clipboard textarea::placeholder { color: color-mix(in srgb, var(--muted-foreground) 60%, transparent); }
+.vm-screen-clipboard textarea:disabled { opacity: 0.6; }
+.vm-screen-clipboard-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.vm-screen-clipboard-actions .vm-screen-hint { margin: 0; }
+.vm-screen-meta h2, .vm-screen-tasks h2 { margin: 0 0 12px; font-size: 15px; font-weight: 760; }
+.vm-screen-meta dl { display: grid; gap: 10px; margin: 0; }
+.vm-screen-meta dl > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; font-size: 14px; }
+.vm-screen-meta dt { color: var(--muted-foreground); }
+.vm-screen-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.vm-screen-url { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; }
+.vm-task-list { display: grid; gap: 8px; }
+.vm-task { display: grid; gap: 3px; width: 100%; box-sizing: border-box; padding: 10px 12px; text-align: left; border: 0.5px solid var(--border); border-radius: var(--radius-nested); background: var(--background); color: var(--foreground); font: inherit; cursor: pointer; }
+.vm-task:hover:not(:disabled) { border-color: var(--border-strong); }
+.vm-task:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.vm-task:disabled { opacity: 0.65; cursor: default; }
+.vm-task[data-current] { background: var(--selected); border-color: var(--selected-border); }
+.vm-task-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.vm-task-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.vm-task-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--muted-foreground); }
+.vm-task-meta { font-size: 12.5px; color: var(--muted-foreground); }
+.vm-screen-tasks .vm-screen-hint { margin: 0; }
+@media (max-width: 1100px) {
+  .vm-screen-layout { grid-template-columns: minmax(0, 1fr); }
+}
 .panel.account-dialog:has(.cdp-screen) {
   width: min(1056px, calc(100vw - 24px), max(485px, calc((100dvh - 288px) * 4 / 3 + 32px)));
 }

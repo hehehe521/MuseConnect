@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException, Request
+from muse_cli.gateway import load_cookies as _load_cookie_file
 
 from muse_connect.compat.engine import CompatEngine
 from muse_connect.compat.schema import CompatError
@@ -636,6 +637,68 @@ class AccountManager:
             return
         async with self._lease(key, stream=stream) as workspace:
             yield workspace.context
+
+    def _primary_cookie(self) -> tuple[str, str]:
+        """Current primary credential as (cookie header, known vm_id or "").
+
+        Mirrors the sources MuseGateway itself uses, in the same order of
+        authority: the live gateway's quota login, then the configured
+        cookie, then the cookie file. The value is never logged.
+        """
+        service = self.service.muse
+        if isinstance(service, MuseGateway) and (login := service.quota_login()):
+            return login[1], login[0]
+        settings = self.service.settings
+        try:
+            if settings.muse_cookie.strip():
+                return _cookie_header(parse_cookie_input(settings.muse_cookie)), ""
+            if settings.cookies_file.is_file():
+                header = "Cookie: " + _load_cookie_file(os.fspath(settings.cookies_file))
+                return _cookie_header(parse_cookie_input(header)), ""
+        except Exception:
+            # SDK/parse errors may embed credential material; expose neither.
+            raise HTTPException(409, "无法读取初始账号 Cookie，请重新登录。") from None
+        raise HTTPException(409, "该账号暂无可用的 Cookie，请先登录 Muse。")
+
+    async def app_accounts(self) -> list[dict]:
+        """Account id/label pairs for the iOS app; never includes credentials."""
+        records = await self._records()
+        return [{"id": key, "label": record.get("label", "")} for key, record in records.items()]
+
+    async def account_cookie(self, key: str) -> dict:
+        """One account's cookie for admin-only handoff to the iOS app.
+
+        Raises 404 for an unknown account and 409 when no usable cookie is
+        stored. Callers must not log the returned value.
+        """
+        records = await self._records()
+        record = self._require(records, key)
+        if self.mock and key == PRIMARY:
+            raise HTTPException(409, "模拟模式下初始账号没有可下发的 Cookie。")
+        cookie = self._primary_cookie()[0] if key == PRIMARY else self._cookie(record)
+        return {"id": key, "label": record.get("label", ""), "cookie": cookie}
+
+    @asynccontextmanager
+    async def temporary_gateway(self, key: str):
+        """A dedicated, short-lived MuseGateway for one account.
+
+        Same construction as _login (isolated profile settings, profile
+        cookie, verify_profile, close on exit) so raw VM-screen streams and
+        control calls never share the account's live gateway connection.
+        """
+        if self.mock:
+            raise HTTPException(409, "模拟模式不支持虚拟机画面。")
+        records = await self._records()
+        record = self._require(records, key)
+        if key == PRIMARY:
+            cookie, expected_vm = self._primary_cookie()
+        else:
+            cookie, expected_vm = self._cookie(record), record.get("vm_id", "")
+        gateway, _status = await self._login(key, cookie, expected_vm)
+        try:
+            yield gateway
+        finally:
+            await gateway.close()
 
     async def history(self, key: str, limit: int) -> tuple[list[ActivityEvent], AppContext | None]:
         # A saved profile's logs must remain available when the upstream login

@@ -1106,3 +1106,28 @@ export interface ActivityPage {
   errors: number;
   warnings: number;
 }
+
+export interface VmScreenTask {
+  task_id: string;
+  control_owner: string;
+  current_url: string;
+  page_title: string;
+  owner_kind: string;
+  domain: string;
+  updated_at_ms: number;
+  width: number;
+  height: number;
+}
+
+export interface VmScreenStatus {
+  active: boolean;
+  account_id: string;
+  task_id: string;
+  control_owner: string;
+  current_url: string;
+  page_title: string;
+  width: number;
+  height: number;
+  session_token: string;
+  tasks: VmScreenTask[];
+}

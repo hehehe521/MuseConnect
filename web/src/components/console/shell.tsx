@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
-  Activity, BellRing, ChevronRight, Compass, Info, LayoutGrid, LogOut, Menu, MessageSquare,
+  Activity, BellRing, ChevronRight, Compass, Info, LayoutGrid, LogOut, Menu, MessageSquare, Monitor,
   MessagesSquare, Network, Plug, ShieldCheck, SlidersHorizontal, SquareTerminal, UsersRound,
 } from "lucide-react";
 import { motion } from "motion/react";
@@ -19,6 +19,7 @@ const navGroups = [
     { id: "group-chat", path: "/groups", title: "群聊", icon: MessagesSquare },
     { id: "info", path: "/info", title: "信息查询", icon: Compass },
     { id: "approvals", path: "/approvals", title: "审批管理", icon: ShieldCheck },
+    { id: "vm-screen", path: "/vm-screen", title: "VM 画面", icon: Monitor },
     { id: "activity", path: "/activity", title: "实时日志", icon: Activity },
   ] },
   { id: "platforms", title: "平台与自动化", items: [

@@ -7,10 +7,12 @@ import json
 import logging
 import mimetypes
 import os
+import queue
 import re
 import secrets
 import struct
 import time
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager, suppress
@@ -18,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Lock
+from threading import Event, Lock
 from typing import Any, Literal, TypeVar
 from urllib.parse import quote, unquote
 from weakref import WeakValueDictionary
@@ -114,6 +116,10 @@ _MAIL_DISABLED_CODES = ("email_not_enabled", "email_upstream_rejected", "emailMa
 _TRANSIENT_GATEWAY_STATUSES = frozenset({-1, 502, 503, 504})
 _GATEWAY_HTTP_5XX = frozenset({502, 503, 504})
 _SDK_GATEWAY_CLASS = sdk.Gateway
+# VM live-screen RFB stream (ported from Muse Hub, MIT; see vm_screen.py).
+_RFB_CHUNK_BYTES = 32768
+_RFB_POLL_SECONDS = 0.025
+_RFB_ATTACH_TIMEOUT_SECONDS = 12.0
 _monotonic = time.monotonic
 _T = TypeVar("_T")
 
@@ -156,6 +162,79 @@ def _install_chunked_sender(gw: Any) -> Any:
         )
         gw._muse_connect_chunked_sender = True
     return gw
+
+
+# --- VM live-screen RFB stream -------------------------------------------------
+# Ported from Muse Hub (MIT License, Copyright (c) 2026 Muse Hub Contributors),
+# backend/app/services/vm_screen_bridge.py: hand-build a browser_stream.attach
+# ApplicationRequest frame on the Noise connection, wait for HTTP 200 (on 409,
+# browser_task.present once and retry), then pump RFB bytes between the browser
+# WebSocket queues and ServiceFrame body_chunks, chunking outbound at 32768 B.
+
+
+def _open_rfb_stream(
+    gw: Any,
+    task_id: str,
+    stop: Event | None = None,
+    *,
+    allow_present_retry: bool = True,
+) -> tuple[int, int, bytes]:
+    """Open browser_stream.attach with end_body=False and wait for HTTP 200."""
+    route = sdk.ROUTES["browser_stream.attach"]
+    path = route["path"].replace("{task_id}", quote(str(task_id), safe=""))
+    request = sdk.ApplicationRequest(verb=route["http"], path=path, body=b"", end_body=False)
+    header = request.headers.add()
+    header.key = "x-request-id"
+    header.value = str(uuid.uuid4())
+    stream_id = gw.stream
+    gw.stream += 1
+    frame = sdk.ServiceFrame(stream_id=stream_id)
+    frame.request.CopyFrom(request)
+    service_id = sdk.SERVICE_IDS.get(route.get("service", "daemon"), 0)
+    gw._send_envelope(service_id, frame.SerializeToString())
+
+    deadline = time.monotonic() + _RFB_ATTACH_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if stop is not None and stop.is_set():
+            raise MuseGatewayError("虚拟机画面连接已取消。")
+        incoming = gw._read_frame(deadline=deadline)
+        if incoming.stream_id != stream_id:
+            continue
+        kind = incoming.WhichOneof("kind")
+        if kind == "response":
+            if incoming.response.status == 409 and allow_present_retry:
+                gw.call_json(
+                    "browser_task.present", path_params={"task_id": task_id}, body={}, timeout=20
+                )
+                return _open_rfb_stream(gw, task_id, stop, allow_present_retry=False)
+            if incoming.response.status != 200:
+                raise MuseGatewayError(f"虚拟机画面连接被拒绝（HTTP {incoming.response.status}）。")
+            return service_id, stream_id, bytes(incoming.response.body)
+        if kind == "reset":
+            raise MuseGatewayError("虚拟机画面连接已被重置。")
+    raise TimeoutError("虚拟机画面连接超时。")
+
+
+def _send_rfb_chunks(gw: Any, service_id: int, stream_id: int, data: bytes) -> None:
+    """Chunk outgoing RFB bytes so each Noise frame stays safely below 64KB."""
+    for offset in range(0, len(data), _RFB_CHUNK_BYTES):
+        frame = sdk.ServiceFrame(stream_id=stream_id)
+        frame.body_chunk.data = data[offset : offset + _RFB_CHUNK_BYTES]
+        frame.body_chunk.end_body = False
+        gw._send_envelope(service_id, frame.SerializeToString())
+
+
+def _drain_rfb_outgoing(
+    gw: Any, service_id: int, stream_id: int, out_q: queue.Queue[bytes]
+) -> None:
+    """Flush all queued browser->VM RFB bytes on the single pump thread."""
+    while True:
+        try:
+            payload = out_q.get_nowait()
+        except queue.Empty:
+            return
+        if payload:
+            _send_rfb_chunks(gw, service_id, stream_id, payload)
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -861,6 +940,69 @@ class MuseGateway(MuseClient):
             return self._status.model_copy()
 
         return await self._work(check)
+
+    async def call_json(
+        self,
+        method: str,
+        *,
+        path_params: dict[str, Any] | None = None,
+        body: Any = None,
+        query: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        """Run one muse-cli JSON route on this (temporary) gateway.
+
+        The SDK call itself is synchronous; it runs through the usual
+        serialized _rpc/_work path so it never races other work on the
+        same Noise connection. Intended for dedicated temporary gateways
+        (VM screen control calls), not the shared account gateway.
+        """
+        return await self._rpc(
+            "请求",
+            lambda gw: gw.call_json(
+                method, path_params=path_params, body=body, query=query, timeout=timeout
+            ),
+        )
+
+    def run_browser_stream(
+        self,
+        task_id: str,
+        out_q: queue.Queue[bytes],
+        in_q: asyncio.Queue[bytes | None],
+        stop: Event,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
+        """Blocking RFB pump; run it on a dedicated thread.
+
+        Owns this gateway's Noise connection for the whole stream: browser
+        bytes arrive on ``out_q``, VM bytes are delivered to ``in_q`` on
+        ``loop``. A ``None`` sentinel is queued when the stream ends.
+        Ported from Muse Hub (MIT), vm_screen_bridge._rfb_pump_thread.
+        """
+        try:
+            gw = self._ensure_gateway()
+            service_id, stream_id, initial = _open_rfb_stream(gw, task_id, stop)
+            if initial:
+                loop.call_soon_threadsafe(in_q.put_nowait, initial)
+            while not stop.is_set():
+                _drain_rfb_outgoing(gw, service_id, stream_id, out_q)
+                try:
+                    incoming = gw._read_frame(deadline=time.monotonic() + _RFB_POLL_SECONDS)
+                except TimeoutError:
+                    continue
+                if incoming.stream_id != stream_id:
+                    continue
+                kind = incoming.WhichOneof("kind")
+                if kind == "body_chunk":
+                    if incoming.body_chunk.data:
+                        loop.call_soon_threadsafe(in_q.put_nowait, bytes(incoming.body_chunk.data))
+                    if incoming.body_chunk.end_body:
+                        break
+                elif kind == "reset":
+                    break
+        finally:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(in_q.put_nowait, None)
 
     async def close(self) -> None:
         await self._work(self._close_sync)
