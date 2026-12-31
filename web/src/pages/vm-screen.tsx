@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ClipboardPaste, Hand, LoaderCircle, Monitor, Play, RefreshCw, Send, Square, Undo2 } from "lucide-react";
+import { ClipboardPaste, Hand, LoaderCircle, Maximize, Minimize, Monitor, Play, RefreshCw, Send, Square, Undo2 } from "lucide-react";
 import type RFB from "@novnc/novnc";
 import { accountName, type Accounts } from "@/components/console/accounts";
 import { Badge, PageHeading, Trouble, type Notify } from "@/components/console/primitives";
@@ -65,7 +65,7 @@ function VncView({ url, viewOnly, onRetry }: { url: string; viewOnly: boolean; o
       channel.addEventListener("close", lost, { once: true });
       client = new Viewer(view, channel);
       clientRef.current = client;
-      client.background = "var(--neutral-3)";
+      client.background = "#000";
       client.scaleViewport = true;
       client.showDotCursor = true;
       client.viewOnly = viewOnlyRef.current;
@@ -121,6 +121,8 @@ export function VmScreenPage({ api, notify, accounts }: {
   const [closeBrowser, setCloseBrowser] = useState(false);
   const [clipboardText, setClipboardText] = useState("");
   const [busy, setBusy] = useState("");
+  const [fullscreen, setFullscreen] = useState(false);
+  const stageRef = useRef<HTMLDivElement>(null);
 
   const active = status?.active ?? false;
   const accountLabel = accounts.current
@@ -161,6 +163,64 @@ export function VmScreenPage({ api, notify, accounts }: {
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, active]);
+
+  // Fullscreen is a CSS mode first (fixed, full-viewport) because iPhone
+  // Safari has no element Fullscreen API; where the API exists we also ask
+  // the browser for real fullscreen on the same stage. noVNC watches its
+  // container with a ResizeObserver, so scaleViewport re-fits on toggle,
+  // rotation and window resize without reconnecting.
+  function enterFullscreen() {
+    setFullscreen(true);
+    const stage = stageRef.current;
+    try {
+      const request = stage?.requestFullscreen?.();
+      if (request) {
+        void request.then(() => {
+          const orientation = window.screen?.orientation as
+            | (ScreenOrientation & { lock?: (value: string) => Promise<void> })
+            | undefined;
+          void orientation?.lock?.("landscape").catch(() => {});
+        }).catch(() => {});
+      }
+    } catch { /* CSS fullscreen still applies */ }
+  }
+
+  function exitFullscreen() {
+    setFullscreen(false);
+    try {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    } catch { /* already out */ }
+  }
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") exitFullscreen();
+    };
+    // Esc in native fullscreen exits the browser mode; mirror that in CSS.
+    const onNativeChange = () => {
+      if (!document.fullscreenElement) setFullscreen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("fullscreenchange", onNativeChange);
+    const nudge = window.setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("fullscreenchange", onNativeChange);
+      window.clearTimeout(nudge);
+      window.dispatchEvent(new Event("resize"));
+    };
+    // exitFullscreen only writes state and calls the Fullscreen API.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullscreen]);
+
+  useEffect(() => {
+    if (!viewing && fullscreen) exitFullscreen();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewing, fullscreen]);
 
   async function start(taskId?: string) {
     if (busy) return;
@@ -256,6 +316,10 @@ export function VmScreenPage({ api, notify, accounts }: {
           onClick={() => void refresh()} disabled={!!busy}>
           <RefreshCw size={15} className={busy === "refresh" ? "motion-safe:animate-spin" : ""} />刷新状态
         </Button>
+        <Button variant="outline" size="sm" className="action-button"
+          onClick={enterFullscreen} disabled={!viewing}>
+          <Maximize size={15} />全屏
+        </Button>
         {viewing
           ? <Button variant="outline" size="sm" className="action-button" onClick={() => setViewing(false)}>
               <Square size={15} />停止查看
@@ -272,7 +336,10 @@ export function VmScreenPage({ api, notify, accounts }: {
 
       <div className="vm-screen-layout">
         <div className="vm-screen-main">
-          <section className="vm-screen" style={aspect ? { aspectRatio: aspect } : undefined}
+          <div className="vm-screen-stage" ref={stageRef}
+            data-fullscreen={fullscreen || undefined}>
+          <section className="vm-screen"
+            style={!fullscreen && aspect ? { aspectRatio: aspect } : undefined}
             aria-label="VM 画面区域">
             {viewing && sessionToken
               ? <VncView key={`${epoch}:${sessionToken}`} url={api.vmScreenWsUrl(sessionToken)}
@@ -290,6 +357,24 @@ export function VmScreenPage({ api, notify, accounts }: {
                   </Button>
                 </div>}
           </section>
+          {viewing && <div className="vm-screen-fsbar" role="toolbar" aria-label="全屏工具栏">
+            {fullscreen && <>
+              <button type="button" className="vm-screen-fsbtn"
+                onClick={() => void takeover()} disabled={!active || takenOver || !!busy}>
+                <Hand size={16} />{takenOver ? "已接管" : "接管"}
+              </button>
+              <button type="button" className="vm-screen-fsbtn"
+                onClick={() => void release()} disabled={!active || !!busy}>
+                <Undo2 size={16} />释放
+              </button>
+            </>}
+            <button type="button" className="vm-screen-fsbtn"
+              onClick={fullscreen ? exitFullscreen : enterFullscreen}
+              aria-label={fullscreen ? "退出全屏" : "全屏查看"}>
+              {fullscreen ? <><Minimize size={16} />退出全屏</> : <><Maximize size={16} />全屏</>}
+            </button>
+          </div>}
+          </div>
 
           <section className="panel vm-screen-controls" aria-label="画面控制">
             <div className="vm-screen-control-row">

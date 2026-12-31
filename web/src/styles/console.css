@@ -431,6 +431,14 @@
 .vm-screen { position: relative; overflow: hidden; width: 100%; aspect-ratio: 16 / 9; border-radius: var(--radius-xl); border: 0.5px solid var(--border); background: var(--neutral-3); }
 .vm-screen-view { position: absolute; inset: 0; }
 .vm-screen-view canvas { outline: none; }
+.vm-screen-stage { position: relative; min-width: 0; }
+.vm-screen-stage[data-fullscreen], .vm-screen-stage:fullscreen { position: fixed; inset: 0; z-index: 1000; display: flex; background: #000; }
+.vm-screen-stage[data-fullscreen] .vm-screen, .vm-screen-stage:fullscreen .vm-screen { flex: 1 1 auto; width: 100%; height: 100%; aspect-ratio: auto; border: 0; border-radius: 0; background: #000; }
+.vm-screen-fsbar { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 10px); right: calc(env(safe-area-inset-right, 0px) + 10px); z-index: 5; display: flex; gap: 8px; }
+.vm-screen-fsbtn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 16px; border: 0.5px solid rgb(255 255 255 / 28%); border-radius: 999px; background: rgb(0 0 0 / 55%); color: #fff; font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); touch-action: manipulation; }
+.vm-screen-fsbtn:active { background: rgb(0 0 0 / 75%); }
+.vm-screen-fsbtn:disabled { opacity: 0.55; cursor: default; }
+.vm-screen-fsbtn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 .vm-screen-overlay { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 14px; background: var(--muted); }
 .vm-screen-empty { position: absolute; inset: 0; display: grid; justify-items: center; align-content: center; gap: 12px; padding: 24px 16px; text-align: center; color: var(--muted-foreground); font-size: 14px; }
 .vm-screen-empty p { margin: 0; max-width: 420px; line-height: 1.6; }
