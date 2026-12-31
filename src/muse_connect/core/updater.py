@@ -45,7 +45,7 @@ from muse_connect.models import (
     UpdateStrategy,
     utc_now,
 )
-from muse_connect.proxy import ProxyManager, ProxyRequiredError
+from muse_connect.proxy import ProxyManager, ProxyRequiredError, mask_proxy_url
 
 _VERSION_PATTERN = re.compile(
     r"[vV]?(?P<core>[0-9]+(?:\.[0-9]+)*)"
@@ -63,15 +63,15 @@ _UPGRADE_COMMANDS: dict[DeployMode, str] = {
 }
 _ACTIVE_STATES = {"preflight", "backing_up", "triggering"}
 _BACKUP_SUFFIXES = (".db-wal", ".db-shm", ".db", ".dbtmp", ".tmp")
-_BACKUP_EXCLUDED_DIRS = {"media", "__pycache__", ".cache", "backups"}
+_BACKUP_EXCLUDED_DIRS = {"__pycache__", ".cache", "backups", "node-proxy"}
 _BACKUP_PATTERN = re.compile(r"^museconnect-backup-\d{8}-\d{6}-v.+?-[0-9a-f]{6}\.zip$")
 _COPY_CHUNK = 1024 * 1024
 MAX_BACKUP_UPLOAD_BYTES = 200 * 1024 * 1024
 _MAX_MANIFEST_BYTES = 1024 * 1024
-_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
-_MAX_ARCHIVE_FILES = 4000
+_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+_MAX_ARCHIVE_FILES = 20000
 _MAX_STATIC_FILES = 4000
-_RESTORE_TREES = ("muse-cli", "profiles", "acp_sessions", "compat_files")
+_RESTORE_TREES = ("muse-cli", "profiles", "media", "acp_sessions", "compat_files")
 _RESTORE_FILES = ("acp_threads.json", ".env")
 _SENSITIVE_RESTORE_FILES = frozenset(
     {".env", "muse-cli/cookies.txt", "muse-cli/profiles.key"}
@@ -611,6 +611,65 @@ class BackupManager:
                 except OSError:
                     continue
 
+    @staticmethod
+    def _redact_snapshot_secrets(snapshot: Path) -> None:
+        """Strip plaintext secrets from a db snapshot for a no-secrets backup.
+
+        Account cookies stay encrypted (profiles.key is excluded separately);
+        proxy node links/passwords and runtime-setting secrets are plaintext
+        in kv_state, so mask/blank them here.
+        """
+        secret_fields = {
+            "onebot_access_token", "qq_bot_client_secret", "telegram_bot_token",
+            "feishu_app_secret", "feishu_verification_token", "feishu_encrypt_key",
+            "dingtalk_client_secret", "discord_bot_token", "wecom_secret",
+            "wecom_token", "wecom_encoding_aes_key", "slack_bot_token",
+            "slack_app_token", "matrix_access_token", "whatsapp_access_token",
+            "whatsapp_verify_token", "whatsapp_app_secret",
+            "line_channel_access_token", "line_channel_secret", "stt_api_key",
+            "tts_api_key", "api_keys", "acp_remote_token", "update_github_token",
+            "update_webhook_secret", "browser_vnc_password",
+        }
+        try:
+            with contextlib.closing(sqlite3.connect(str(snapshot))) as conn:
+                rows = conn.execute(
+                    "select key, value from kv_state where key in (?, ?, ?)",
+                    ("network:proxy_config", "console:muse_profiles:v1",
+                     "system:runtime_settings"),
+                ).fetchall()
+                for key, value in rows:
+                    try:
+                        payload = json.loads(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    if key == "network:proxy_config":
+                        if payload.get("default_proxy"):
+                            payload["default_proxy"] = mask_proxy_url(
+                                str(payload["default_proxy"]))
+                        for rule in (payload.get("services") or {}).values():
+                            if isinstance(rule, dict) and rule.get("url"):
+                                rule["url"] = mask_proxy_url(str(rule["url"]))
+                    elif key == "console:muse_profiles:v1":
+                        for record in payload.values():
+                            if isinstance(record, dict):
+                                rule = record.get("proxy")
+                                if isinstance(rule, dict) and rule.get("url"):
+                                    rule["url"] = mask_proxy_url(str(rule["url"]))
+                    else:
+                        for field in secret_fields:
+                            if payload.get(field):
+                                payload[field] = ""
+                    conn.execute(
+                        "update kv_state set value = ? where key = ?",
+                        (json.dumps(payload, ensure_ascii=False), key),
+                    )
+                conn.commit()
+                conn.execute("vacuum")
+        except sqlite3.Error:
+            return
+
     def create_backup(self, note: str = "", *, include_secrets: bool = True) -> BackupInfo:
         return self._create_backup(note, include_secrets=include_secrets)
 
@@ -649,12 +708,15 @@ class BackupManager:
                 for db_path in self._sqlite_paths():
                     arcname = db_path.relative_to(data_dir).as_posix()
                     with self._hot_copy(db_path) as snapshot:
+                        if not include_secrets:
+                            self._redact_snapshot_secrets(snapshot)
                         archive.write(snapshot, arcname)
                 skip = frozenset() if include_secrets else frozenset({"cookies.txt", "profiles.key"})
                 self._add_tree(
                     archive, settings.muse_config_dir, "muse-cli", skip_names=skip
                 )
                 self._add_tree(archive, data_dir / "profiles", "profiles")
+                self._add_tree(archive, data_dir / "media", "media")
                 for name in ("acp_threads.json",):
                     path = data_dir / name
                     if path.is_file():
@@ -1107,7 +1169,7 @@ class BackupManager:
             if not item.is_file():
                 continue
             relative = item.relative_to(source)
-            if "media" in relative.parts or relative.suffix == ".db":
+            if relative.suffix == ".db":
                 continue
             if item.name.endswith(("-wal", "-shm")):
                 continue

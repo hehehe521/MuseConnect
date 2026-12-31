@@ -278,7 +278,7 @@ def _read_archive(path: Path) -> dict[str, bytes]:
         return {name: archive.read(name) for name in archive.namelist()}
 
 
-def test_backup_manager_hot_copies_sqlite_and_skips_media(
+def test_backup_manager_hot_copies_sqlite_and_includes_media(
     settings: Settings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -314,7 +314,7 @@ def test_backup_manager_hot_copies_sqlite_and_skips_media(
     assert "muse_connect.db" in members and "profiles/profile-a/muse_connect.db" in members
     assert "muse-cli/profiles.key" in members and ".env" in members
     assert "profiles/profile-a/notes.json" in members
-    assert not any("media/" in name for name in members)
+    assert "profiles/profile-a/media/video.mp4" in members
     assert backup.size_bytes == path.stat().st_size
     if os.name == "posix":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -1215,3 +1215,41 @@ async def test_package_self_update_installs_archive_and_static_assets(
     assert len(installed_cmds) == 1 and installed_cmds[0][1:4] == ["-m", "pip", "install"]
     assert (static_dir / "index.html").read_bytes() == b"docker-ui-0.10.2"
     assert restarts == [True]
+
+
+def test_backup_without_secrets_redacts_proxy_and_setting_secrets(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    data_dir = settings.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(settings.db_path))
+    conn.execute(
+        "create table kv_state (key text primary key, value text, updated_at text)")
+    conn.execute("insert into kv_state values (?, ?, '')", (
+        "network:proxy_config",
+        json.dumps({"default_proxy": "hysteria2://s3cretpw@example.com:443",
+                    "services": {"tts": {"mode": "custom",
+                                         "url": "socks5://u:p4ss@example.com:1080"}}}),
+    ))
+    conn.execute("insert into kv_state values (?, ?, '')", (
+        "console:muse_profiles:v1",
+        json.dumps({"default": {"proxy": {"mode": "custom",
+                                          "url": "vless://uuid-1@example.com:443"}}}),
+    ))
+    conn.execute("insert into kv_state values (?, ?, '')", (
+        "system:runtime_settings",
+        json.dumps({"telegram_bot_token": "tok-123", "tts_voice": "v"}),
+    ))
+    conn.commit()
+    conn.close()
+    (data_dir / "media").mkdir(parents=True, exist_ok=True)
+    (data_dir / "media" / "a.png").write_bytes(b"png")
+
+    backup = BackupManager(settings).create_backup(include_secrets=False)
+    members = _read_archive(BackupManager(settings).resolve_backup_path(backup.backup_id))
+    assert "media/a.png" in members
+    blob = members["muse_connect.db"]
+    for secret in (b"s3cretpw", b"p4ss", b"uuid-1", b"tok-123"):
+        assert secret not in blob
+    assert b"example.com" in blob  # masked urls keep host for reference
