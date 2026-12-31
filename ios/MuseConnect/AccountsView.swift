@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Account list. Each row can open the account's muse.ai web page
-/// (cookie injected into an isolated data store) or its VM screen.
+/// Account cards. Tapping a card opens the account's muse.ai web page
+/// with its cookie injected into an isolated data store.
 struct AccountsView: View {
     @EnvironmentObject private var settings: AppSettings
 
@@ -34,29 +34,21 @@ struct AccountsView: View {
                     }
                     .padding()
                 } else {
-                    List(accounts) { account in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(account.label)
-                                Text(account.id)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            if preparingAccountID == account.id {
-                                ProgressView()
-                            }
-                            Button("网页") { openWeb(account) }
-                                .buttonStyle(.bordered)
+                    ScrollView {
+                        LazyVStack(spacing: 14) {
+                            ForEach(accounts) { account in
+                                Button { openWeb(account) } label: {
+                                    AccountCard(account: account,
+                                                isPreparing: preparingAccountID == account.id)
+                                }
+                                .buttonStyle(.plain)
                                 .disabled(preparingAccountID != nil)
-                            Button("VM") { openVM(account) }
-                                .buttonStyle(.bordered)
-                                .disabled(preparingAccountID != nil)
+                            }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
                     }
                     .refreshable { await load() }
-                }
             }
             .navigationTitle("账号")
             .toolbar {
@@ -139,7 +131,7 @@ struct AccountsView: View {
                 if let url = URL(string: "https://muse.ai") {
                     controller.load(url)
                 }
-                presented = PresentedBrowser(title: account.label, controller: controller)
+                presented = PresentedBrowser(title: account.displayName, controller: controller)
             } catch {
                 errorMessage = (error as? APIError)?.errorDescription
                     ?? "打开网页失败：\(error.localizedDescription)"
@@ -147,25 +139,145 @@ struct AccountsView: View {
         }
     }
 
-    /// Open the VM screen on the shared console data store so the console
-    /// login state / localStorage token carries over. The account is also
-    /// passed as a URL parameter for backends that read it; otherwise the
-    /// user picks the account inside the page.
-    private func openVM(_ account: Account) {
-        guard let serverURL = settings.serverURL else {
-            errorMessage = APIError.notConfigured.errorDescription
-            return
+}
+
+/// 叠号式账号卡片：头像、名称、Muse · 网页标签与额度进度。
+private struct AccountCard: View {
+    let account: Account
+    let isPreparing: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
+                avatar
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(account.displayName)
+                        .font(.title3.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(account.expired ? "登录已过期" : "点击打开会话")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 8)
+                Text("Muse · 网页")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.blue)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.blue.opacity(colorScheme == .dark ? 0.22 : 0.12))
+                    .clipShape(Capsule())
+            }
+
+            quotaRow
         }
-        var components = URLComponents(
-            url: serverURL.appendingPathComponent("vm-screen"),
-            resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "account", value: account.id)]
-        guard let url = components?.url else {
-            errorMessage = "VM 页面地址无效，请检查服务器地址。"
-            return
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            if isPreparing {
+                ProgressView()
+                    .padding(12)
+            }
         }
-        let controller = BrowserController(dataStore: WebDataStores.console)
-        controller.load(url)
-        presented = PresentedBrowser(title: "VM · \(account.label)", controller: controller)
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var cardBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 0.13, green: 0.12, blue: 0.18)
+            : Color(red: 0.96, green: 0.96, blue: 0.98)
+    }
+
+    private var avatar: some View {
+        ZStack(alignment: .topTrailing) {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.blue)
+                .frame(width: 56, height: 56)
+                .overlay {
+                    Text(String(account.displayName.prefix(1)))
+                        .font(.title2.weight(.semibold))
+                        .foregroundColor(.white)
+                }
+            if account.isOnline {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 14, height: 14)
+                    .overlay(Circle().stroke(cardBackground, lineWidth: 2))
+                    .offset(x: 4, y: -4)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var quotaRow: some View {
+        if let quota = account.quota, let used = quota.usedPercent {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    ProgressView(value: min(max(used, 0), 100), total: 100)
+                        .progressViewStyle(.linear)
+                        .tint(used >= 90 ? .red : used >= 70 ? .orange : .green)
+                        .frame(maxWidth: 110)
+                    Text("已用 \(formatPercent(used))")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    if let extra = extraText(quota) {
+                        Text(extra)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if let reset = resetText(quota.resetsAt) {
+                        Text(reset)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        } else {
+            HStack {
+                Text("暂无额度数据")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+        }
+    }
+
+    private func formatPercent(_ value: Double) -> String {
+        value.truncatingRemainder(dividingBy: 1) == 0
+            ? "\(Int(value))%"
+            : String(format: "%.1f%%", value)
+    }
+
+    private func extraText(_ quota: AccountQuota) -> String? {
+        guard let balance = quota.topupBalance else { return nil }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 0
+        let balanceText = formatter.string(from: NSNumber(value: balance)) ?? "\(Int(balance))"
+        if let total = quota.topupTotal,
+           let totalText = formatter.string(from: NSNumber(value: total)) {
+            return "· 额外 \(balanceText) / \(totalText)"
+        }
+        return "· 额外 \(balanceText)"
+    }
+
+    private func resetText(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        guard let date = fractional.date(from: raw) ?? plain.date(from: raw) else {
+            return nil
+        }
+        let parts = Calendar.current.dateComponents([.month, .day], from: date)
+        guard let month = parts.month, let day = parts.day else { return nil }
+        return "\(month)月\(day)日重置"
     }
 }

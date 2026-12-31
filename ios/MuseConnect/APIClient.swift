@@ -1,10 +1,48 @@
 import Foundation
 
+struct AccountQuota: Decodable, Hashable {
+    let plan: String?
+    let usedPercent: Double?
+    let remainingPercent: Double?
+    let resetsAt: String?
+    let topupBalance: Double?
+    let topupTotal: Double?
+    let checkedAt: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case plan
+        case usedPercent = "used_percent"
+        case remainingPercent = "remaining_percent"
+        case resetsAt = "resets_at"
+        case topupBalance = "topup_balance"
+        case topupTotal = "topup_total"
+        case checkedAt = "checked_at"
+    }
+}
+
 struct Account: Identifiable, Decodable, Hashable {
     let id: String
     let label: String
+    let connected: Bool?
+    let authenticated: Bool?
+    let expired: Bool
+    let cookiePresent: Bool
+    let quota: AccountQuota?
 
-    private enum CodingKeys: String, CodingKey { case id, label }
+    var displayName: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return id == "default" ? "主账号" : id
+    }
+
+    var isOnline: Bool {
+        !expired && (connected == true || authenticated == true)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, connected, authenticated, expired, quota
+        case cookiePresent = "cookie_present"
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -17,7 +55,12 @@ struct Account: Identifiable, Decodable, Hashable {
             throw DecodingError.dataCorruptedError(
                 forKey: .id, in: container, debugDescription: "账号 id 格式不支持")
         }
-        label = (try? container.decode(String.self, forKey: .label)) ?? id
+        label = (try? container.decode(String.self, forKey: .label)) ?? ""
+        connected = try container.decodeIfPresent(Bool.self, forKey: .connected)
+        authenticated = try container.decodeIfPresent(Bool.self, forKey: .authenticated)
+        expired = (try? container.decode(Bool.self, forKey: .expired)) ?? false
+        cookiePresent = (try? container.decode(Bool.self, forKey: .cookiePresent)) ?? false
+        quota = try container.decodeIfPresent(AccountQuota.self, forKey: .quota)
     }
 }
 
@@ -69,7 +112,7 @@ enum APIError: LocalizedError {
 }
 
 /// Client for the app endpoints:
-///   GET {server}/api/app/accounts            -> [{id, label}]
+///   GET {server}/api/app/accounts            -> [{id, label, connected, quota, ...}]
 ///   GET {server}/api/app/accounts/{id}/cookie -> {id, label, cookie}
 /// Both use `Authorization: Bearer <ADMIN_TOKEN>`.
 struct APIClient {

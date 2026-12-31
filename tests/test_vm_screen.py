@@ -61,10 +61,25 @@ def test_app_accounts_list_and_cookie_handoff(client):
     key = add_fake_account(client)
     listed = client.get("/api/app/accounts", headers=HEADERS)
     assert listed.status_code == 200
+    assert listed.headers["cache-control"] == "no-store"
     rows = listed.json()
-    assert {"id": "default", "label": ""} in rows
-    assert {"id": key, "label": "工作"} in rows
-    assert all(set(row) == {"id", "label"} for row in rows)
+    by_id = {row["id"]: row for row in rows}
+    assert by_id["default"]["label"] == ""
+    assert by_id[key]["label"] == "工作"
+    assert all(
+        set(row)
+        == {
+            "id",
+            "label",
+            "connected",
+            "authenticated",
+            "expired",
+            "cookie_present",
+            "quota",
+        }
+        for row in rows
+    )
+    assert all(row["quota"] is None or "used_percent" in row["quota"] for row in rows)
     assert FAKE_COOKIE not in listed.text
 
     handed = client.get(f"/api/app/accounts/{key}/cookie", headers=HEADERS)

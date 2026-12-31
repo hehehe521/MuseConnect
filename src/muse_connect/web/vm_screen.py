@@ -510,8 +510,10 @@ def create_vm_screen_router(
         return await service.clipboard(account_id(request), payload.text)
 
     @router.get("/api/app/accounts")
-    async def app_accounts() -> list[dict]:
-        return await accounts.app_accounts()
+    async def app_accounts() -> JSONResponse:
+        return JSONResponse(
+            await accounts.app_accounts(), headers={"Cache-Control": "no-store"}
+        )
 
     @router.get("/api/app/accounts/{key}/cookie")
     async def app_account_cookie(key: str) -> JSONResponse:

@@ -661,9 +661,37 @@ class AccountManager:
         raise HTTPException(409, "该账号暂无可用的 Cookie，请先登录 Muse。")
 
     async def app_accounts(self) -> list[dict]:
-        """Account id/label pairs for the iOS app; never includes credentials."""
-        records = await self._records()
-        return [{"id": key, "label": record.get("label", "")} for key, record in records.items()]
+        """Account cards for the iOS app; never includes credentials."""
+        rows = []
+        for item in await self.list():
+            quota = item.get("quota") if isinstance(item.get("quota"), dict) else None
+            rows.append(
+                {
+                    "id": item["id"],
+                    "label": item.get("label", ""),
+                    "connected": item.get("connected"),
+                    "authenticated": item.get("authenticated"),
+                    "expired": item.get("expired", False),
+                    "cookie_present": item.get("cookie_present", False),
+                    "quota": (
+                        {
+                            key: quota.get(key)
+                            for key in (
+                                "plan",
+                                "used_percent",
+                                "remaining_percent",
+                                "resets_at",
+                                "topup_balance",
+                                "topup_total",
+                                "checked_at",
+                            )
+                        }
+                        if quota
+                        else None
+                    ),
+                }
+            )
+        return rows
 
     async def account_cookie(self, key: str) -> dict:
         """One account's cookie for admin-only handoff to the iOS app.
