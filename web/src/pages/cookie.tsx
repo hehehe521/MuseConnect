@@ -192,7 +192,7 @@ function AccountDialog({ editor, close, save, api, onBound }: {
 }
 
 const proxyModes = [
-  { id: "default", label: "跟随全局" }, { id: "direct", label: "直连" }, { id: "custom", label: "自定义" },
+  { id: "default", label: "全局" }, { id: "direct", label: "直连" }, { id: "custom", label: "自定义" },
 ] as const;
 
 function AccountProxyDialog({ account, close, api, onSaved, notify }: {
@@ -237,18 +237,18 @@ function AccountProxyDialog({ account, close, api, onSaved, notify }: {
             <Dialog.Close asChild><Button variant="ghost" size="icon" aria-label="关闭" disabled={!!busy}><X size={17} /></Button></Dialog.Close>
           </header>
           <Dialog.Description id="account-proxy-desc">
-            只影响这个账号的 Muse 连接、额度与媒体下载。自定义或直连优先于全局代理与 Muse 分服务规则；跟随全局则按网络代理页的设置走。保存后该账号自动重连。
+            只影响这个账号的 Muse 连接、额度与媒体下载。自定义或直连优先于全局代理与 Muse 分服务规则；选「全局」则按网络代理页的设置走。保存后该账号自动重连。
           </Dialog.Description>
           <Tabs<ProxyRouteMode> value={mode} variant="segment" onValueChange={(next) => {
             if (next !== mode) { setMode(next); setError(""); setResult(undefined); }
           }}>
-            <TabsList aria-label="代理方式" className="login-methods">
+            <TabsList aria-label="代理方式" className="login-methods proxy-modes">
               {proxyModes.map(({ id, label }) => (
                 <TabsTrigger key={id} value={id} disabled={!!busy}>{label}</TabsTrigger>
               ))}
             </TabsList>
           </Tabs>
-          {mode === "custom" && <ProxyUrlField id="account-proxy-url" label="自定义代理地址"
+          {mode === "custom" && <ProxyUrlField id="account-proxy-url" label="自定义代理地址" hideLabel
             value={url} masked={saved.url_masked} hasAuth={saved.has_auth} busy={!!busy}
             error={error || undefined} onChange={(value) => { setUrl(value); setError(""); setResult(undefined); }} />}
           {mode !== "custom" && error && <p className="field-error" role="alert">{error}</p>}
@@ -444,7 +444,7 @@ export function CookiePage({ api, notify, accounts, mock, onUpdated, onRemoved, 
             </div>
           </div>
           {(item.cookie_present || item.yolo_mode) && <footer>
-            <span>代理：{{ default: "跟随全局", direct: "直连", custom: "自定义" }[item.proxy?.mode ?? "default"]}</span>
+            <span>代理：{{ default: "全局", direct: "直连", custom: "自定义" }[item.proxy?.mode ?? "default"]}</span>
             <Button variant="ghost" size="sm" className="yolo-switch" aria-pressed={item.yolo_mode}
               title={item.yolo_mode ? "关闭自动审批" : "自动批准此账号的全部请求"}
               disabled={busy || (item.expired && !item.yolo_mode)} onClick={() => void toggleYolo(item)}>

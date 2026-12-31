@@ -410,6 +410,11 @@
 .account-form #cookie-error { color: var(--destructive); margin: 0; }
 .account-form .login-methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; background: var(--muted); }
 .login-methods [role="tab"] { width: 100%; gap: 7px; font-size: 14px; }
+.account-form .proxy-modes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.proxy-modes > div { min-width: 0; }
+.proxy-modes [role="tab"] { padding-inline: 4px; white-space: nowrap; }
+.proxy-modes [role="tab"]:not([aria-selected="true"]),
+.service-segments .service-segment:not([aria-selected="true"]) { color: var(--foreground); }
 .browser-login { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 11px; align-items: start; padding: 16px; background: var(--background); border: 0.5px solid var(--border); border-radius: var(--radius-xl); }
 .browser-login .icon-tile { width: 36px; height: 36px; background: var(--success-tint); color: var(--success); }
 .browser-login[data-error="true"] .icon-tile { background: var(--warning-tint); color: var(--warning); }
@@ -587,18 +592,20 @@ textarea.cookie-input { -webkit-text-security: disc; }
 }
 .proxy-callout > svg { flex: none; margin-top: 2px; }
 .proxy-callout code { font-family: var(--font-mono); font-size: 14px; }
-.proxy-page .proxy-field-label { padding-inline: 0; font-size: 14px; font-weight: 700; }
-.proxy-page .proxy-input-surface { height: 42px; border-radius: var(--radius-nested); border-color: var(--border-strong); background: var(--background); }
-.proxy-page .proxy-input-surface[data-state="focused"] { border-color: var(--ring); }
-.proxy-page .proxy-input-surface[data-state="error"] { border-color: var(--destructive); }
-.proxy-page .proxy-input-text { font: 14px/1.5 var(--font-mono); }
-.proxy-page .proxy-input-text::placeholder { font-family: var(--font-sans); color: var(--muted-foreground); }
-.proxy-page .proxy-json-input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 9px 11px; border: 0.5px solid var(--border-strong); border-radius: var(--radius-nested); background: var(--background); color: inherit; font: 13px/1.55 var(--font-mono); resize: vertical; }
-.proxy-page .proxy-json-input:focus { outline: none; border-color: var(--ring); }
-.proxy-page .proxy-json-input[aria-invalid="true"] { border-color: var(--destructive); }
-.proxy-page .proxy-json-error { margin-top: 6px; color: var(--destructive); font-size: 12px; line-height: 1.55; }
-.proxy-page .proxy-visibility { border-radius: var(--radius-nested); }
-.proxy-page .proxy-visibility:focus-visible { outline-offset: -4px; }
+.proxy-field-label { padding-inline: 0; font-size: 14px; font-weight: 700; }
+.proxy-address { width: 100%; min-width: 0; }
+.proxy-input-surface { height: 42px; border-radius: var(--radius-nested); border: 1px solid var(--primary); background: var(--background); }
+.proxy-input-surface[data-state="focused"] { border-color: var(--ring); }
+.proxy-input-surface[data-state="error"] { border-color: var(--destructive); }
+.proxy-input-text { font: 14px/1.5 var(--font-mono); }
+.proxy-input-text::placeholder { font-family: var(--font-sans); color: var(--muted-foreground); }
+.proxy-json-input { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid var(--primary); border-radius: var(--radius-nested); background: var(--background); color: inherit; font: 13px/1.55 var(--font-mono); resize: vertical; }
+.proxy-field-label + .proxy-json-input { margin-top: 6px; }
+.proxy-json-input:focus { outline: none; border-color: var(--ring); }
+.proxy-json-input[aria-invalid="true"] { border-color: var(--destructive); }
+.proxy-json-error { margin-top: 6px; color: var(--destructive); font-size: 12px; line-height: 1.55; }
+.proxy-visibility { border-radius: var(--radius-nested); }
+.proxy-visibility:focus-visible { outline-offset: -4px; }
 .proxy-exemptions > p, .proxy-auth-note { margin-top: 6px; color: var(--muted-foreground); font-size: 12px; line-height: 1.55; }
 .proxy-auth-note {
   display: flex;
@@ -708,8 +715,8 @@ textarea.cookie-input { -webkit-text-security: disc; }
   .workspace-main:has(.proxy-action-bar) { scroll-padding-bottom: 132px; }
   .proxy-form, .proxy-grid { gap: 12px; }
   .proxy-panel { padding: 15px; }
-  .proxy-page .proxy-input-text { font-family: var(--font-sans); font-size: 16px; padding-inline-start: 11px; }
-  .proxy-page .proxy-input-surface:not(:has(.proxy-visibility)) .proxy-input-text { padding-inline-end: 11px; }
+  .proxy-input-text { font-family: var(--font-sans); font-size: 16px; padding-inline-start: 11px; }
+  .proxy-input-surface:not(:has(.proxy-visibility)) .proxy-input-text { padding-inline-end: 11px; }
   .service-segments .service-segment { min-height: 36px; }
   .service-rule-address { padding-left: 4px; }
   .proxy-action-bar {

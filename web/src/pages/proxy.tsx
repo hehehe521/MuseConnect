@@ -26,7 +26,7 @@ const services = {
 } satisfies Record<ProxyScope, { label: string; detail: string; icon: typeof Server }>;
 
 const modes = [
-  { id: "default", label: "跟随全局" }, { id: "direct", label: "直连" }, { id: "custom", label: "自定义" },
+  { id: "default", label: "全局" }, { id: "direct", label: "直连" }, { id: "custom", label: "自定义" },
 ] as const;
 const fieldClasses = { label: "proxy-field-label", field: "proxy-input-surface", input: "proxy-input-text" };
 const urlPlaceholder = "socks5://user:pass@host:1080，或粘贴 hy2/vless/vmess/trojan/ss 节点链接 / 小火箭节点 JSON";
@@ -90,8 +90,8 @@ function ProxyToggle({ label, checked, disabled, locked, describedBy, onChange }
   );
 }
 
-export function ProxyUrlField({ id, label, value, masked, hasAuth, busy, error, onChange }: {
-  id: string; label: string; value: string; masked: string; hasAuth: boolean; busy: boolean; error?: string;
+export function ProxyUrlField({ id, label, hideLabel, value, masked, hasAuth, busy, error, onChange }: {
+  id: string; label: string; hideLabel?: boolean; value: string; masked: string; hasAuth: boolean; busy: boolean; error?: string;
   onChange: (value: string) => void;
 }) {
   const editing = value !== masked;
@@ -106,8 +106,8 @@ export function ProxyUrlField({ id, label, value, masked, hasAuth, busy, error, 
   if (isJson) {
     return (
       <div className="proxy-address">
-        <label className="proxy-field-label" htmlFor={id}>{label}</label>
-        <textarea id={id} className="proxy-json-input" rows={6} value={value}
+        {!hideLabel && <label className="proxy-field-label" htmlFor={id}>{label}</label>}
+        <textarea id={id} className="proxy-json-input" rows={6} value={value} aria-label={hideLabel ? label : undefined}
           placeholder={urlPlaceholder} readOnly={busy} autoComplete="off"
           autoCapitalize="off" spellCheck={false}
           aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined}
@@ -123,7 +123,7 @@ export function ProxyUrlField({ id, label, value, masked, hasAuth, busy, error, 
 
   return (
     <div className="proxy-address">
-      <Input id={id} label={label} type={editing && !revealed ? "password" : "text"}
+      <Input id={id} label={hideLabel ? undefined : label} aria-label={hideLabel ? label : undefined} type={editing && !revealed ? "password" : "text"}
         value={value} onChange={onChange} placeholder={urlPlaceholder} readOnly={busy}
         autoComplete="off" autoCapitalize="off" spellCheck={false} error={error}
         aria-describedby={error ? `${id}-error` : showAuth ? `${id}-auth` : undefined}
@@ -167,7 +167,7 @@ function ServiceRule({ scope, rule, saved, preview, busy, error, onChange }: {
       <AnimatePresence initial={false}>
         {rule.mode === "custom" && <Reveal key="custom">
           <div className="service-rule-address">
-            <ProxyUrlField id={fieldId(scope)} label="自定义代理地址" value={rule.url}
+            <ProxyUrlField id={fieldId(scope)} label="自定义代理地址" hideLabel value={rule.url}
               masked={saved.url_masked} hasAuth={saved.has_auth} busy={busy} error={error}
               onChange={(url) => onChange({ ...rule, url })} />
           </div>
