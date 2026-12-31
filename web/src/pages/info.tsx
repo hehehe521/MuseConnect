@@ -62,7 +62,17 @@ function Metric({ title, icon, children }: { title: string; icon: ReactNode; chi
 
 function InfoSnapshot({ data, canQuery, go }: { data: InfoOverview; canQuery: boolean; go: Navigate }) {
   const { muse, proxy, media } = data;
-  const proxyMode = proxy.proxy_only ? "仅走代理" : proxy.enabled ? "已启用" : "直连";
+  const routeLabel = (action?: string) =>
+    action === "proxy" ? "经由代理" : action === "blocked" ? "已拦截" : "直连";
+  const museRoute = proxy.routes?.muse;
+  const proxyMode = proxy.proxy_only
+    ? "仅走代理"
+    : museRoute ? routeLabel(museRoute.action) : proxy.enabled ? "已启用" : "直连";
+  const ttsRoute = proxy.routes?.tts;
+  const sttRoute = proxy.routes?.stt;
+  const voiceRoute = ttsRoute && sttRoute && ttsRoute.action !== sttRoute.action
+    ? `合成${routeLabel(ttsRoute.action)} · 识别${routeLabel(sttRoute.action)}`
+    : `语音${routeLabel((ttsRoute ?? sttRoute)?.action)}`;
   const voice = muse.active_voice || media.tts_voice;
   return (
     <section className="info-snapshot" aria-label="运行概况">
@@ -100,7 +110,9 @@ function InfoSnapshot({ data, canQuery, go }: { data: InfoOverview; canQuery: bo
             aria-label={`${proxyMode}，打开网络代理`}>
             {proxyMode}<ArrowUpRight size={14} aria-hidden="true" />
           </ConsoleLink>
-          <p className="info-kpi-detail">{voice || "—"}</p>
+          <p className="info-kpi-detail" title={museRoute?.proxy_masked || undefined}>
+            {voiceRoute}{voice ? ` · ${voice}` : ""}
+          </p>
         </Metric>
       </dl>
       {!!data.channels.length && (

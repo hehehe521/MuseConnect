@@ -1102,7 +1102,13 @@ class MessageRouter:
 
             muse_info = await self.muse.get_overview_info()
             proxy = self._proxy_manager.summary()
-            proxy_mode = "仅走代理" if proxy.proxy_only else ("已启用" if proxy.enabled else "直连")
+            muse_route = proxy.routes.get("muse")
+            proxy_mode = (
+                "仅走代理" if proxy.proxy_only
+                else "经由代理" if muse_route and muse_route.action == "proxy"
+                else "已拦截" if muse_route and muse_route.action == "blocked"
+                else "直连"
+            )
             online = "、".join(
                 status.channel.value
                 for status in self.channels.statuses()
@@ -1190,7 +1196,13 @@ class MessageRouter:
     async def _status_reply(self) -> str:
         gateway = await self.muse.get_status()
         proxy = self._proxy_manager.summary()
-        mode = "仅走代理" if proxy.proxy_only else ("已启用" if proxy.enabled else "直连")
+        muse_route = proxy.routes.get("muse")
+        mode = (
+            "仅走代理" if proxy.proxy_only
+            else "经由代理" if muse_route and muse_route.action == "proxy"
+            else "已拦截" if muse_route and muse_route.action == "blocked"
+            else "直连"
+        )
         online = "、".join(
             status.channel.value
             for status in self.channels.statuses()

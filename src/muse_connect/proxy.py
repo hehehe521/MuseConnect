@@ -143,11 +143,20 @@ _COUNTRY_ZH = {
 }
 
 
+class ProxyRouteSummary(BaseModel):
+    """Effective route for one scope, account rules included for muse."""
+
+    action: Literal["proxy", "direct", "blocked"] = "direct"
+    proxy_masked: str = ""
+    note: str = ""
+
+
 class ProxyStatusSummary(BaseModel):
     enabled: bool
     proxy_only: bool
     default_proxy_masked: str = ""
     source: Literal["env", "runtime"] = "env"
+    routes: dict[ProxyScope, ProxyRouteSummary] = Field(default_factory=dict)
 
 
 def default_service_rules() -> dict[ProxyScope, ProxyServiceRule]:
@@ -529,6 +538,11 @@ class ProxyManager:
     @property
     def is_configured(self) -> bool:
         cfg = self._config
+        if any(
+            r.mode == "custom" and bool(r.url.strip())
+            for r in self._account_rules.values()
+        ):
+            return True
         if not cfg.enabled:
             return False
         return bool(cfg.default_proxy.strip()) or any(
@@ -680,12 +694,44 @@ class ProxyManager:
             "follow_redirects": follow_redirects,
         }
 
-    def summary(self) -> ProxyStatusSummary:
+    def summary(self, account: str | None = None) -> ProxyStatusSummary:
+        cfg = self._config
+        routes: dict[ProxyScope, ProxyRouteSummary] = {}
+        for scope in ALL_PROXY_SCOPES:
+            rule = cfg.services.get(scope, ProxyServiceRule(mode="default"))
+            account_rule = self.account_rule(account) if scope == "muse" else None
+            if account_rule is not None and account_rule.mode == "custom":
+                candidate, note = account_rule.url, "账号自定义代理"
+            elif account_rule is not None and account_rule.mode == "direct":
+                candidate, note = "", "账号直连"
+            elif rule.mode == "custom":
+                candidate, note = rule.url, "独立代理"
+            elif rule.mode == "direct":
+                candidate, note = "", "独立直连"
+            else:
+                candidate = cfg.default_proxy
+                note = "跟随全局代理" if cfg.enabled else "全局代理未启用"
+            try:
+                resolved = self.resolve(scope, account=account)
+            except ProxyError as exc:
+                routes[scope] = ProxyRouteSummary(action="blocked", note=str(exc))
+                continue
+            if resolved:
+                if not candidate:
+                    candidate, note = cfg.default_proxy, "仅走代理模式强制接管"
+                routes[scope] = ProxyRouteSummary(
+                    action="proxy",
+                    proxy_masked=mask_proxy_url(candidate or resolved),
+                    note=note,
+                )
+            else:
+                routes[scope] = ProxyRouteSummary(action="direct", note=note)
         return ProxyStatusSummary(
-            enabled=self._config.enabled,
-            proxy_only=self._config.proxy_only,
-            default_proxy_masked=mask_proxy_url(self._config.default_proxy),
+            enabled=cfg.enabled,
+            proxy_only=cfg.proxy_only,
+            default_proxy_masked=mask_proxy_url(cfg.default_proxy),
             source=self._source,
+            routes=routes,
         )
 
     def to_view(self) -> ProxyConfigView:

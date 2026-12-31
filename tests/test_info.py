@@ -684,6 +684,14 @@ def test_info_overview_returns_runtime_account_and_bindings(info_api):
         "proxy": {
             "enabled": True, "proxy_only": True, "source": "env",
             "default_proxy_masked": "http://sample:***@127.0.0.1:7890",
+            "routes": {
+                scope: {
+                    "action": "proxy",
+                    "proxy_masked": "http://sample:***@127.0.0.1:7890",
+                    "note": "仅走代理模式强制接管" if scope == "onebot_media" else "跟随全局代理",
+                }
+                for scope in ("muse", "telegram", "stt", "tts", "onebot_media")
+            },
         },
         "media": {
             "stt_configured": False,

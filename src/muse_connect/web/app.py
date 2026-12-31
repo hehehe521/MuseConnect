@@ -899,7 +899,9 @@ def create_app(
         }
 
     @api.get("/status")
-    async def status(context: AppContext = Depends(selected)) -> dict[str, Any]:
+    async def status(
+        request: Request, context: AppContext = Depends(selected)
+    ) -> dict[str, Any]:
         gateway = await context.muse.get_status()
         pending: int | None = 0
         monitor = getattr(context.watcher, "approvals", None)
@@ -936,7 +938,9 @@ def create_app(
             "media": media_status(),
             "push_targets": push_manager.config.channels,
             "proxy_configured": proxy_manager.is_configured,
-            "proxy": proxy_manager.summary().model_dump(mode="json"),
+            "proxy": proxy_manager.summary(
+                account=account_id(request)
+            ).model_dump(mode="json"),
             "pending_approvals_count": pending,
             **(
                 {"yolo_mode": monitor.yolo(), "approval_read_failures": monitor.failures}
@@ -1241,7 +1245,9 @@ def create_app(
         return await adapter.sync_commands()
 
     @api.get("/info/overview")
-    async def info_overview(context: AppContext = Depends(selected)) -> dict[str, Any]:
+    async def info_overview(
+        request: Request, context: AppContext = Depends(selected)
+    ) -> dict[str, Any]:
         gateway = await context.muse.get_status()
         muse = MuseOverviewInfo()
         if gateway.authenticated:
@@ -1260,7 +1266,9 @@ def create_app(
             "gateway": gateway,
             "muse": muse,
             "channels": channel_statuses(),
-            "proxy": proxy_manager.summary().model_dump(mode="json"),
+            "proxy": proxy_manager.summary(
+                account=account_id(request)
+            ).model_dump(mode="json"),
             "media": media_status(),
             "active_bindings_count": len(bindings),
             "bindings": bindings,

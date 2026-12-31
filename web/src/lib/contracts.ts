@@ -627,11 +627,18 @@ export interface ProxyServiceRuleView {
   note: string;
 }
 
+export interface ProxyRouteSummary {
+  action: "proxy" | "direct" | "blocked";
+  proxy_masked: string;
+  note: string;
+}
+
 export interface ProxyStatusSummary {
   enabled: boolean;
   proxy_only: boolean;
   default_proxy_masked: string;
   source: "env" | "runtime";
+  routes?: Partial<Record<ProxyScope, ProxyRouteSummary>>;
 }
 
 export interface ProxyConfigView extends ProxyStatusSummary {

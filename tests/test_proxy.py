@@ -711,6 +711,14 @@ def test_proxy_api_state_masking_validation_and_connectivity(tmp_path, monkeypat
             "proxy_only": True,
             "default_proxy_masked": _GLOBAL_MASKED,
             "source": "runtime",
+            "routes": {
+                scope: {
+                    "action": "proxy",
+                    "proxy_masked": _CUSTOM_MASKED if scope == "onebot_media" else _GLOBAL_MASKED,
+                    "note": "独立代理" if scope == "onebot_media" else "跟随全局代理",
+                }
+                for scope in ALL_PROXY_SCOPES
+            },
         }
         for body in ({}, None):
             report = client.post("/api/proxy/test", json=body).json()
@@ -1053,3 +1061,30 @@ def test_account_node_links_sync_processes(tmp_path, monkeypatch):
     assert synced[-1] == set()
     view = manager.account_view(ProxyServiceRule(mode="custom", url=link))
     assert view.mode == "custom" and "fake-pass" not in view.url_masked and view.has_auth
+
+
+def test_summary_routes_reflect_account_and_voice_routes(tmp_path):
+    settings = isolated_settings(tmp_path, HTTPS_PROXY=_GLOBAL)
+    manager = ProxyManager(settings)
+    manager.set_account_rules(
+        {
+            "acct-a": ProxyServiceRule(mode="custom", url=_CUSTOM),
+            "acct-b": ProxyServiceRule(mode="direct"),
+        }
+    )
+    # Global switch off: account-custom still proxies, voice follows global.
+    manager._config.enabled = False
+    summary = manager.summary(account="acct-a")
+    assert summary.routes["muse"].action == "proxy"
+    assert summary.routes["muse"].proxy_masked == _CUSTOM_MASKED
+    assert summary.routes["tts"].action == "direct"
+    assert summary.routes["stt"].action == "direct"
+    assert manager.summary(account="acct-b").routes["muse"].action == "direct"
+    assert manager.is_configured
+    # Global switch on: voice routes follow the global proxy.
+    manager._config.enabled = True
+    summary = manager.summary(account="acct-c")
+    assert summary.routes["muse"].action == "proxy"
+    assert summary.routes["tts"].action == "proxy"
+    assert summary.routes["stt"].action == "proxy"
+    assert summary.routes["tts"].proxy_masked == _GLOBAL_MASKED
