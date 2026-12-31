@@ -593,6 +593,10 @@ textarea.cookie-input { -webkit-text-security: disc; }
 .proxy-page .proxy-input-surface[data-state="error"] { border-color: var(--destructive); }
 .proxy-page .proxy-input-text { font: 14px/1.5 var(--font-mono); }
 .proxy-page .proxy-input-text::placeholder { font-family: var(--font-sans); color: var(--muted-foreground); }
+.proxy-page .proxy-json-input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 9px 11px; border: 0.5px solid var(--border-strong); border-radius: var(--radius-nested); background: var(--background); color: inherit; font: 13px/1.55 var(--font-mono); resize: vertical; }
+.proxy-page .proxy-json-input:focus { outline: none; border-color: var(--ring); }
+.proxy-page .proxy-json-input[aria-invalid="true"] { border-color: var(--destructive); }
+.proxy-page .proxy-json-error { margin-top: 6px; color: var(--destructive); font-size: 12px; line-height: 1.55; }
 .proxy-page .proxy-visibility { border-radius: var(--radius-nested); }
 .proxy-page .proxy-visibility:focus-visible { outline-offset: -4px; }
 .proxy-exemptions > p, .proxy-auth-note { margin-top: 6px; color: var(--muted-foreground); font-size: 12px; line-height: 1.55; }

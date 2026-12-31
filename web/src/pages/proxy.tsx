@@ -29,7 +29,7 @@ const modes = [
   { id: "default", label: "跟随全局" }, { id: "direct", label: "直连" }, { id: "custom", label: "自定义" },
 ] as const;
 const fieldClasses = { label: "proxy-field-label", field: "proxy-input-surface", input: "proxy-input-text" };
-const urlPlaceholder = "socks5://user:pass@host:1080 或粘贴 hy2/vless/vmess/trojan/ss 节点链接";
+const urlPlaceholder = "socks5://user:pass@host:1080，或粘贴 hy2/vless/vmess/trojan/ss 节点链接 / 小火箭节点 JSON";
 const errorTitles = { save: "保存代理配置失败", reset: "恢复默认失败", test: "连通性检测失败" };
 type Operation = keyof typeof errorTitles;
 
@@ -100,6 +100,26 @@ function ProxyUrlField({ id, label, value, masked, hasAuth, busy, error, onChang
   useEffect(() => { if (!editing) setRevealed(false); }, [editing]);
   const VisibilityIcon = revealed ? EyeOff : Eye;
   const visibilityLabel = `${revealed ? "隐藏" : "显示"}${label}`;
+  const trimmed = value.trimStart();
+  const isJson = trimmed.startsWith("{") || trimmed.startsWith("[");
+
+  if (isJson) {
+    return (
+      <div className="proxy-address">
+        <label className="proxy-field-label" htmlFor={id}>{label}</label>
+        <textarea id={id} className="proxy-json-input" rows={6} value={value}
+          placeholder={urlPlaceholder} readOnly={busy} autoComplete="off"
+          autoCapitalize="off" spellCheck={false}
+          aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined}
+          onChange={(event) => onChange(event.target.value)} />
+        <p className="proxy-auth-note">
+          <KeyRound size={13} aria-hidden="true" />
+          <span>已识别小火箭节点 JSON，保存时自动转换，密码不会回显</span>
+        </p>
+        {error && <p className="proxy-json-error" id={`${id}-error`} role="alert">{error}</p>}
+      </div>
+    );
+  }
 
   return (
     <div className="proxy-address">

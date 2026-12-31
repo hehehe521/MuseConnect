@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +328,268 @@ def parse_node_link(raw: str) -> dict[str, Any]:
     if scheme == "vmess":
         return _parse_vmess(cleaned, parsed)
     return _parse_ss(cleaned, parsed)
+
+
+# --- Shadowrocket node JSON -------------------------------------------------
+# Shadowrocket exports a single node as a JSON object with fields such as
+# host/port/type/password/peer(SNI)/obfs/uuid/method/plugin/proto/path.
+# Convert it to the equivalent share link so storage, masking and the
+# sing-box supervisor all keep working unchanged. The JSON text (which
+# contains credentials) is never stored or echoed back.
+
+_SR_TYPE_ALIASES = {
+    "hysteria2": "hysteria2",
+    "hy2": "hysteria2",
+    "vless": "vless",
+    "vmess": "vmess",
+    "trojan": "trojan",
+    "shadowsocks": "ss",
+    "ss": "ss",
+    "socks5": "socks5",
+    "socks": "socks5",
+    "http": "http",
+    "https": "https",
+}
+
+
+def looks_like_node_json(raw: str) -> bool:
+    return raw.strip()[:1] in {"{", "["}
+
+
+def _sr_fields(node: dict[str, Any]) -> dict[str, Any]:
+    return {str(k).lower(): v for k, v in node.items()}
+
+
+def _sr_str(fields: dict[str, Any], *names: str) -> str:
+    for name in names:
+        value = fields.get(name.lower())
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
+
+
+def _sr_truthy(fields: dict[str, Any], *names: str) -> bool:
+    for name in names:
+        value = fields.get(name.lower())
+        if isinstance(value, bool):
+            if value:
+                return True
+        elif isinstance(value, (int, float)):
+            if value:
+                return True
+        elif isinstance(value, str) and value.strip().lower() in {"1", "true", "yes", "tls"}:
+            return True
+    return False
+
+
+def _sr_host_port(fields: dict[str, Any], label: str) -> tuple[str, int]:
+    host = _sr_str(fields, "host", "server", "add", "address")
+    if not host:
+        raise NodeProxyError(f"小火箭节点 JSON 缺少服务器地址（host）{label}。")
+    raw_port = _sr_str(fields, "port")
+    try:
+        port = int(raw_port) if raw_port else 443
+    except ValueError:
+        raise NodeProxyError("小火箭节点 JSON 端口（port）无效。") from None
+    if not (1 <= port <= 65535):
+        raise NodeProxyError("小火箭节点 JSON 端口（port）无效。")
+    return host, port
+
+
+def _sr_transport(fields: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """Map Shadowrocket obfs/proto transport fields to link params."""
+    kind = _sr_str(fields, "obfs", "proto", "net", "network").lower()
+    obfs_param = _sr_str(fields, "obfsParam", "obfs-param")
+    path = _sr_str(fields, "path")
+    if kind in {"", "none", "tcp", "raw"}:
+        return "", {}
+    if kind in {"websocket", "ws"}:
+        params = {"type": "ws", "path": path or "/"}
+        if obfs_param:
+            params["host"] = obfs_param
+        return "ws", params
+    if kind in {"grpc", "gun"}:
+        return "grpc", {"type": "grpc", "serviceName": path or obfs_param}
+    if kind in {"httpupgrade"}:
+        params = {"type": "httpupgrade", "path": path or "/"}
+        if obfs_param:
+            params["host"] = obfs_param
+        return "httpupgrade", params
+    if kind in {"http", "h2"}:
+        params = {"type": "http", "path": path or "/"}
+        if obfs_param:
+            params["host"] = obfs_param
+        return "http", params
+    raise NodeProxyError(
+        f"小火箭节点传输方式 {kind} 暂不支持（支持 tcp/ws/grpc/httpupgrade/http）。"
+    )
+
+
+def _sr_link(scheme: str, credential: str, host: str, port: int, params: dict[str, str]) -> str:
+    host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    query = f"?{urlencode(params)}" if params else ""
+    return f"{scheme}://{quote(credential, safe='')}@{host_part}:{port}{query}"
+
+
+def _sr_common_tls_params(fields: dict[str, Any]) -> dict[str, str]:
+    params: dict[str, str] = {}
+    peer = _sr_str(fields, "peer", "sni", "serverName", "servername")
+    if peer:
+        params["sni"] = peer
+    alpn = _sr_str(fields, "alpn")
+    if alpn:
+        params["alpn"] = alpn
+    if _sr_truthy(fields, "insecure", "allowInsecure", "skip-cert-verify", "skipCertVerify"):
+        params["insecure"] = "1"
+    fingerprint = _sr_str(fields, "fingerprint", "fp", "client-fingerprint")
+    if fingerprint:
+        params["fp"] = fingerprint
+    return params
+
+
+def shadowrocket_json_to_link(raw: str) -> str:
+    """Convert a pasted Shadowrocket node JSON object to a share link."""
+    try:
+        data = json.loads(raw.strip())
+    except (ValueError, TypeError):
+        raise NodeProxyError("节点 JSON 格式无效，请粘贴小火箭导出的完整节点 JSON。") from None
+    if isinstance(data, dict):
+        for key in ("servers", "nodes", "proxies"):
+            if isinstance(data.get(key), list):
+                data = data[key]
+                break
+    if isinstance(data, list):
+        if len(data) != 1:
+            raise NodeProxyError("节点 JSON 里有多个节点，只支持单个，请只粘贴一个节点。")
+        data = data[0]
+    if not isinstance(data, dict):
+        raise NodeProxyError("节点 JSON 格式无效，请粘贴小火箭导出的单个节点 JSON。")
+    fields = _sr_fields(data)
+    raw_type = _sr_str(fields, "type", "protocol")
+    scheme = _SR_TYPE_ALIASES.get(raw_type.lower().replace(" ", ""))
+    if scheme is None:
+        raise NodeProxyError(
+            f"小火箭节点类型 {raw_type or '（空）'} 暂不支持"
+            "（支持 Hysteria2/VLESS/VMess/Trojan/Shadowsocks/SOCKS5/HTTP/HTTPS）。"
+        )
+    if _sr_str(fields, "cert", "hpkp", "pinSHA256", "certificate"):
+        raise NodeProxyError("该节点带证书锁定（cert/hpkp），暂不支持，请改用节点链接。")
+    host, port = _sr_host_port(fields, "")
+    password = _sr_str(fields, "password", "pass")
+    uuid = _sr_str(fields, "uuid", "id")
+
+    if scheme == "hysteria2":
+        if not password:
+            raise NodeProxyError("小火箭 hy2 节点 JSON 缺少密码（password）。")
+        params = _sr_common_tls_params(fields)
+        obfs = _sr_str(fields, "obfs").lower()
+        if obfs and obfs != "none":
+            if obfs != "salamander":
+                raise NodeProxyError(f"hy2 obfs 类型 {obfs} 暂不支持（仅 salamander）。")
+            params["obfs"] = "salamander"
+            params["obfs-password"] = _sr_str(fields, "obfsParam", "obfs-password")
+        for field, key in (("upmbps", "up"), ("downmbps", "down")):
+            value = _sr_str(fields, field)
+            if value.isdigit() and int(value) > 0:
+                params[key] = value
+        return _sr_link("hysteria2", password, host, port, params)
+
+    if scheme in {"vless", "trojan"}:
+        credential = uuid if scheme == "vless" else password
+        if scheme == "vless" and not credential:
+            credential = password
+        if not credential:
+            missing = "UUID（uuid）" if scheme == "vless" else "密码（password）"
+            raise NodeProxyError(f"小火箭 {scheme} 节点 JSON 缺少{missing}。")
+        params = _sr_common_tls_params(fields)
+        _kind, transport = _sr_transport(fields)
+        params.update(transport)
+        if scheme == "vless":
+            public_key = _sr_str(fields, "publicKey", "public-key", "pbk")
+            flow = _sr_str(fields, "flow")
+            proto_param = _sr_str(fields, "protoParam")
+            if not flow and "xtls" in proto_param:
+                flow = proto_param
+            if flow:
+                params["flow"] = flow
+            if public_key:
+                params["security"] = "reality"
+                params["pbk"] = public_key
+                short_id = _sr_str(fields, "shortId", "short-id", "sid")
+                if short_id:
+                    params["sid"] = short_id
+            elif _sr_truthy(fields, "tls") or "sni" in params:
+                params["security"] = "tls"
+            else:
+                params["security"] = "none"
+        return _sr_link(scheme, credential, host, port, params)
+
+    if scheme == "vmess":
+        if not uuid:
+            uuid = password
+        if not uuid:
+            raise NodeProxyError("小火箭 vmess 节点 JSON 缺少 UUID（uuid）。")
+        kind, transport = _sr_transport(fields)
+        config = {
+            "v": "2",
+            "ps": _sr_str(fields, "title", "name", "remark"),
+            "add": host,
+            "port": str(port),
+            "id": uuid,
+            "aid": _sr_str(fields, "alterId", "alterid", "aid") or "0",
+            "scy": _sr_str(fields, "method", "security", "scy") or "auto",
+            "net": kind or "tcp",
+            "type": "none",
+            "host": transport.get("host", ""),
+            "path": transport.get("path") or transport.get("serviceName", ""),
+            "tls": "tls" if (_sr_truthy(fields, "tls") or _sr_str(fields, "peer", "sni")) else "",
+            "sni": _sr_str(fields, "peer", "sni"),
+            "alpn": _sr_str(fields, "alpn"),
+            "fp": _sr_str(fields, "fingerprint", "fp"),
+        }
+        encoded = base64.b64encode(
+            json.dumps(config, ensure_ascii=False).encode("utf-8")
+        ).decode("ascii")
+        return f"vmess://{encoded}"
+
+    if scheme == "ss":
+        method = _sr_str(fields, "method", "cipher")
+        if not method or not password:
+            raise NodeProxyError("小火箭 Shadowsocks 节点 JSON 缺少加密方式（method）或密码。")
+        params: dict[str, str] = {}
+        plugin = _sr_str(fields, "plugin")
+        obfs = _sr_str(fields, "obfs").lower()
+        obfs_param = _sr_str(fields, "obfsParam")
+        if plugin:
+            opts = _sr_str(fields, "pluginOpts", "plugin-opts", "protoParam")
+            params["plugin"] = f"{plugin};{opts}" if opts else plugin
+        elif obfs in {"http", "tls"}:
+            plugin_opts = f"obfs-local;obfs={obfs}"
+            if obfs_param:
+                plugin_opts += f";obfs-host={obfs_param}"
+            params["plugin"] = plugin_opts
+        elif obfs and obfs != "none":
+            raise NodeProxyError(f"Shadowsocks obfs 类型 {obfs} 暂不支持。")
+        userinfo = base64.urlsafe_b64encode(f"{method}:{password}".encode()).decode().rstrip("=")
+        host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        query = f"?{urlencode(params)}" if params else ""
+        return f"ss://{userinfo}@{host_part}:{port}{query}"
+
+    # socks5 / http / https plain proxies
+    user = _sr_str(fields, "user", "username")
+    auth = ""
+    if user:
+        auth = quote(user, safe="")
+        if password:
+            auth += f":{quote(password, safe='')}"
+        auth += "@"
+    elif password:
+        auth = f":{quote(password, safe='')}@"
+    host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return f"{scheme}://{auth}{host_part}:{port}"
 
 
 def mask_node_link(raw: str) -> str:

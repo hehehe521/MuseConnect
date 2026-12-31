@@ -89,3 +89,15 @@ test("accepts node share links as proxy addresses", () => {
     assert.equal(proxyFieldErrors(payload, view).default_proxy, undefined, link);
   }
 });
+
+test("accepts pasted Shadowrocket node JSON, rejects broken JSON", () => {
+  const draft = proxyPayload(proxyDraft(view));
+  const node = JSON.stringify({
+    host: "node.example.com", port: "443", type: "Hysteria2",
+    password: "fakepass", peer: "sni.example.com", obfs: "none",
+  }, null, 2);
+  const payload = proxyPayload({ ...draft, default_proxy: node });
+  assert.equal(proxyFieldErrors(payload, view).default_proxy, undefined);
+  const broken = proxyPayload({ ...draft, default_proxy: '{"host": ' });
+  assert.match(proxyFieldErrors(broken, view).default_proxy, /JSON/);
+});

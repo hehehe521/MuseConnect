@@ -135,3 +135,101 @@ def test_supervisor_starts_and_stops_process(tmp_path):
         assert len(list((tmp_path / "cfg").glob("*.json"))) == 1
     finally:
         supervisor.shutdown()
+
+
+def _sr_json(**overrides):
+    node = {
+        "host": "node.example.com", "port": "443", "type": "Hysteria2",
+        "password": "fakepass", "peer": "sni.example.com", "obfs": "none",
+        "obfsParam": "", "uuid": UUID, "method": "", "plugin": "",
+        "proto": "none", "path": "", "alterId": "", "alpn": "", "udp": 1,
+        "title": "fake-node",
+    }
+    node.update(overrides)
+    return json.dumps(node)
+
+
+def test_shadowrocket_hysteria2_json_converts():
+    link = validate_proxy_url(_sr_json())
+    assert link.startswith("hysteria2://fakepass@node.example.com:443")
+    outbound = parse_node_link(link)
+    assert outbound["type"] == "hysteria2"
+    assert outbound["tls"]["server_name"] == "sni.example.com"
+    assert mask_proxy_url(link) == "hysteria2://***@node.example.com:443"
+
+
+def test_shadowrocket_hy2_obfs_json():
+    link = validate_proxy_url(_sr_json(obfs="salamander", obfsParam="obfspass"))
+    assert parse_node_link(link)["obfs"] == {"type": "salamander", "password": "obfspass"}
+
+
+def test_shadowrocket_vless_reality_and_ws_json():
+    link = validate_proxy_url(_sr_json(
+        type="VLESS", publicKey="FAKEPUBLICKEY", shortId="abcd",
+        obfs="websocket", obfsParam="cdn.example.com", path="/ws",
+    ))
+    outbound = parse_node_link(link)
+    assert outbound["uuid"] == UUID
+    assert outbound["tls"]["reality"]["public_key"] == "FAKEPUBLICKEY"
+    assert outbound["transport"]["type"] == "ws"
+    assert outbound["transport"]["headers"] == {"Host": "cdn.example.com"}
+
+
+def test_shadowrocket_vmess_ws_json():
+    link = validate_proxy_url(_sr_json(
+        type="VMess", method="aes-128-gcm", alterId="0",
+        obfs="websocket", obfsParam="cdn.example.com", path="/vm",
+    ))
+    outbound = parse_node_link(link)
+    assert outbound["type"] == "vmess"
+    assert outbound["uuid"] == UUID
+    assert outbound["security"] == "aes-128-gcm"
+    assert outbound["transport"] == {"type": "ws", "path": "/vm", "headers": {"Host": "cdn.example.com"}}
+    assert outbound["tls"]["server_name"] == "sni.example.com"
+
+
+def test_shadowrocket_trojan_json():
+    outbound = parse_node_link(validate_proxy_url(_sr_json(type="Trojan")))
+    assert outbound["type"] == "trojan"
+    assert outbound["password"] == "fakepass"
+    assert outbound["tls"]["server_name"] == "sni.example.com"
+
+
+def test_shadowrocket_shadowsocks_json_with_obfs():
+    link = validate_proxy_url(_sr_json(
+        type="Shadowsocks", method="aes-256-gcm", port="8388",
+        obfs="http", obfsParam="cdn.example.com", peer="",
+    ))
+    outbound = parse_node_link(link)
+    assert outbound["method"] == "aes-256-gcm"
+    assert outbound["plugin"] == "obfs-local"
+    assert outbound["plugin_opts"] == "obfs=http;obfs-host=cdn.example.com"
+
+
+def test_shadowrocket_socks5_and_http_json():
+    assert validate_proxy_url(_sr_json(
+        type="SOCKS5", user="fakeuser", port="1080", peer="",
+    )) == "socks5://fakeuser:fakepass@node.example.com:1080"
+    assert validate_proxy_url(_sr_json(
+        type="HTTP", user="fakeuser", port="8080", peer="",
+    )) == "http://fakeuser:fakepass@node.example.com:8080"
+    assert validate_proxy_url(_sr_json(
+        type="HTTPS", user="", password="", port="8443", peer="",
+    )) == "https://node.example.com:8443"
+
+
+def test_shadowrocket_json_array_single_and_multiple():
+    assert validate_proxy_url(f"[{_sr_json()}]").startswith("hysteria2://")
+    with pytest.raises(ProxyValidationError, match="多个节点"):
+        validate_proxy_url(f"[{_sr_json()},{_sr_json()}]")
+
+
+def test_shadowrocket_json_errors():
+    with pytest.raises(ProxyValidationError, match="JSON 格式无效"):
+        validate_proxy_url('{"host": ')
+    with pytest.raises(ProxyValidationError, match="暂不支持"):
+        validate_proxy_url(_sr_json(type="WireGuard"))
+    with pytest.raises(ProxyValidationError, match="缺少密码"):
+        validate_proxy_url(_sr_json(password=""))
+    with pytest.raises(ProxyValidationError, match="缺少服务器地址"):
+        validate_proxy_url(_sr_json(host=""))

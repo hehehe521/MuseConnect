@@ -43,6 +43,16 @@ const nodeSchemes = /^(hysteria2|hy2|vless|vmess|trojan|ss):\/\//i;
 
 function addressIssue(value: string, savedMasked: string) {
   if (!value) return;
+  const trimmed = value.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    // Pasted Shadowrocket node JSON; detailed conversion happens on the server.
+    try {
+      JSON.parse(trimmed);
+    } catch {
+      return "节点 JSON 格式无效，请粘贴小火箭导出的完整节点 JSON。";
+    }
+    return;
+  }
   if (/[ \t\r\n]/.test(value)) {
     return "代理地址不能包含空格或换行符。";
   }
@@ -54,7 +64,7 @@ function addressIssue(value: string, savedMasked: string) {
     return;
   }
   if (!/^(https?|socks5h?):\/\/[^/?#]/i.test(value)) {
-    return "请输入 HTTP(S)/SOCKS5 代理地址，或粘贴 hy2/vless/vmess/trojan/ss 节点链接。";
+    return "请输入 HTTP(S)/SOCKS5 代理地址，或粘贴 hy2/vless/vmess/trojan/ss 节点链接 / 小火箭节点 JSON。";
   }
   try {
     const url = new URL(value);

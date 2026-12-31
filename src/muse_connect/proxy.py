@@ -19,8 +19,10 @@ from muse_connect.node_proxy import (
     NodeProxyError,
     NodeProxySupervisor,
     is_node_link,
+    looks_like_node_json,
     mask_node_link,
     parse_node_link,
+    shadowrocket_json_to_link,
 )
 
 if TYPE_CHECKING:
@@ -155,6 +157,13 @@ def validate_proxy_url(raw: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
         return ""
+    if looks_like_node_json(cleaned):
+        # Pasted Shadowrocket node JSON: convert to a share link and store
+        # that instead, so the JSON (with credentials) is never persisted.
+        try:
+            cleaned = shadowrocket_json_to_link(cleaned)
+        except NodeProxyError as exc:
+            raise ProxyValidationError(str(exc)) from None
     if any(ch in cleaned for ch in ("\r", "\n", "\t", " ")):
         raise ProxyValidationError("代理地址不能包含空格或换行符。")
     try:
@@ -172,7 +181,7 @@ def validate_proxy_url(raw: str) -> str:
     if scheme not in ALLOWED_PROXY_SCHEMES:
         raise ProxyValidationError(
             "代理协议仅支持 http://、https://、socks5://、socks5h://，"
-            "或 hy2/vless/vmess/trojan/ss 节点链接。"
+            "hy2/vless/vmess/trojan/ss 节点链接，或小火箭节点 JSON。"
         )
     if not parsed.hostname:
         raise ProxyValidationError("代理地址缺少主机名。")
