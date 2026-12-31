@@ -222,6 +222,13 @@ export function createApi(token: string, accountId = PRIMARY_ACCOUNT) {
       });
       return "backup_id" in result ? result : result.backup;
     },
+    uploadBackup: async (file: File) => {
+      const body = new FormData();
+      body.set("file", file);
+      const result = await scoped<BackupInfo | { backup: BackupInfo }>(
+        "/api/system/backups/upload", { method: "POST", body });
+      return "backup_id" in result ? result : result.backup;
+    },
     restoreBackup: (backupId: string, createPreSnapshot = true) =>
       post<BackupRestoreResult>(`/api/system/backups/${encodeURIComponent(backupId)}/restore`, {
         create_pre_snapshot: createPreSnapshot,

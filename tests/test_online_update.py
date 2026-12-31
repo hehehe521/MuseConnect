@@ -42,6 +42,7 @@ from muse_connect.core.updater import (
 from muse_connect.models import AttachmentKind, UpdateCheckResult, UpdateJobStatus
 from muse_connect.proxy import ProxyManager
 from muse_connect.store import StateStore
+from muse_connect.web import update as update_web
 from muse_connect.web.update import _update_events, create_update_router
 
 
@@ -821,6 +822,97 @@ def test_admin_routes_cover_status_apply_backups_and_update_check(
     checked = client.get("/api/system/update-check?channel=prerelease").json()
     assert checked["channel"] == "prerelease"
     assert seen_channels == ["prerelease"]
+
+
+
+def test_backup_upload_route_validates_and_normalizes_filename(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_sqlite(settings.db_path, ["row"])
+    client, manager, _ = _client(settings, monkeypatch)
+    source = manager.backups.create_backup(note="迁移")
+    payload = manager.backups.resolve_backup_path(source.backup_id).read_bytes()
+    assert manager.backups.delete_backup(source.backup_id)
+
+    uploaded = client.post(
+        "/api/system/backups/upload",
+        files={"file": ("../../evil.zip", payload, "application/zip")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    backup = uploaded.json()["backup"]
+    assert backup["backup_id"] == source.backup_id
+    stored = manager.backups.resolve_backup_path(backup["backup_id"])
+    assert stored.parent == manager.backups.backups_dir.resolve()
+    assert not (settings.data_dir / "evil.zip").exists()
+    assert [item.backup_id for item in manager.backups.list_backups()] == [source.backup_id]
+
+    duplicate = client.post(
+        "/api/system/backups/upload",
+        files={"file": (source.filename, payload, "application/zip")},
+    )
+    assert duplicate.status_code == 200, duplicate.text
+    duplicate_id = duplicate.json()["backup"]["backup_id"]
+    assert duplicate_id != source.backup_id
+    assert {item.backup_id for item in manager.backups.list_backups()} == {
+        source.backup_id,
+        duplicate_id,
+    }
+
+    def zip_bytes(entries: dict[str, bytes]) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for name, data in entries.items():
+                archive.writestr(name, data)
+        return buffer.getvalue()
+
+    before = {path.name for path in manager.backups.backups_dir.iterdir()}
+    bad_zip = client.post(
+        "/api/system/backups/upload",
+        files={"file": ("backup.zip", b"not a zip", "application/zip")},
+    )
+    assert bad_zip.status_code == 400
+    assert "备份" in bad_zip.json()["detail"]
+
+    no_manifest = client.post(
+        "/api/system/backups/upload",
+        files={
+            "file": (
+                "backup.zip",
+                zip_bytes({"muse_connect.db": b"x"}),
+                "application/zip",
+            )
+        },
+    )
+    assert no_manifest.status_code == 400
+    assert "manifest.json" in no_manifest.json()["detail"]
+
+    unsafe = client.post(
+        "/api/system/backups/upload",
+        files={
+            "file": (
+                "backup.zip",
+                zip_bytes(
+                    {
+                        "manifest.json": json.dumps(
+                            {"backup_id": "x", "version": "1"}
+                        ).encode(),
+                        "../escape.txt": b"x",
+                    }
+                ),
+                "application/zip",
+            )
+        },
+    )
+    assert unsafe.status_code == 400
+    assert {path.name for path in manager.backups.backups_dir.iterdir()} == before
+
+    monkeypatch.setattr(update_web, "MAX_BACKUP_UPLOAD_BYTES", 16)
+    too_big = client.post(
+        "/api/system/backups/upload",
+        files={"file": ("backup.zip", payload, "application/zip")},
+    )
+    assert too_big.status_code == 413
+    assert {path.name for path in manager.backups.backups_dir.iterdir()} == before
 
 
 async def test_update_events_stream_starts_with_current_status(settings: Settings) -> None:

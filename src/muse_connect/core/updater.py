@@ -65,6 +65,8 @@ _BACKUP_SUFFIXES = (".db-wal", ".db-shm", ".db", ".dbtmp", ".tmp")
 _BACKUP_EXCLUDED_DIRS = {"media", "__pycache__", ".cache", "backups"}
 _BACKUP_PATTERN = re.compile(r"^museconnect-backup-\d{8}-\d{6}-v.+?-[0-9a-f]{6}\.zip$")
 _COPY_CHUNK = 1024 * 1024
+MAX_BACKUP_UPLOAD_BYTES = 200 * 1024 * 1024
+_MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 _MAX_ARCHIVE_FILES = 4000
 _MAX_STATIC_FILES = 4000
@@ -741,6 +743,171 @@ class BackupManager:
         if not path.is_file():
             raise FileNotFoundError(backup_id)
         return path
+
+    @staticmethod
+    def _uploaded_manifest(path: Path) -> dict[str, Any]:
+        """Validate an uploaded archive without extracting or logging its contents."""
+        try:
+            with zipfile.ZipFile(path) as archive:
+                infos = archive.infolist()
+                if len(infos) > _MAX_ARCHIVE_FILES:
+                    raise ValueError("备份归档文件数超过上限。")
+                seen: set[str] = set()
+                total = 0
+                manifest_info: zipfile.ZipInfo | None = None
+                for info in infos:
+                    BackupManager._member_path(info.filename)
+                    if stat.S_ISLNK((info.external_attr >> 16) & 0xFFFF):
+                        raise ValueError("备份归档不允许包含符号链接。")
+                    if info.flag_bits & 0x1:
+                        raise ValueError("备份归档不允许包含加密条目。")
+                    if info.filename in seen:
+                        raise ValueError("备份归档包含重复条目。")
+                    seen.add(info.filename)
+                    if info.file_size < 0:
+                        raise ValueError("备份归档包含无效条目。")
+                    total += info.file_size
+                    if total > _MAX_ARCHIVE_BYTES:
+                        raise ValueError("备份归档解压体积超过上限。")
+                    if info.filename == "manifest.json":
+                        manifest_info = info
+                if manifest_info is None:
+                    raise ValueError("备份归档缺少 manifest.json，不是 MuseConnect 备份。")
+                if manifest_info.file_size > _MAX_MANIFEST_BYTES:
+                    raise ValueError("备份 manifest.json 无效。")
+                if archive.testzip() is not None:
+                    raise ValueError("备份归档已损坏或无法读取。")
+                try:
+                    payload = json.loads(archive.read(manifest_info).decode("utf-8"))
+                except (UnicodeError, ValueError):
+                    raise ValueError("备份 manifest.json 无效。") from None
+        except ValueError:
+            raise
+        except (
+            OSError,
+            EOFError,
+            RuntimeError,
+            UnicodeError,
+            NotImplementedError,
+            zipfile.BadZipFile,
+        ):
+            raise ValueError("上传文件不是可读取的 MuseConnect 备份 zip。") from None
+
+        if not isinstance(payload, dict):
+            raise ValueError("备份 manifest.json 无效。")
+        backup_id = payload.get("backup_id")
+        if not isinstance(backup_id, str) or not backup_id.strip():
+            raise ValueError("备份 manifest.json 无效。")
+        for field in ("version", "created_at", "note", "deploy_mode"):
+            if field in payload and not isinstance(payload[field], str):
+                raise ValueError("备份 manifest.json 无效。")
+        if "include_secrets" in payload and not isinstance(payload["include_secrets"], bool):
+            raise ValueError("备份 manifest.json 无效。")
+        created_raw = payload.get("created_at")
+        if isinstance(created_raw, str) and created_raw.strip():
+            try:
+                datetime.fromisoformat(created_raw)
+            except ValueError:
+                raise ValueError("备份 manifest.json 无效。") from None
+        return payload
+
+    @staticmethod
+    def _uploaded_backup_name(manifest: dict[str, Any]) -> str:
+        manifest_id = str(manifest.get("backup_id") or "")
+        if len(manifest_id) <= 180 and _BACKUP_PATTERN.fullmatch(manifest_id):
+            return manifest_id
+        created_at = utc_now()
+        created_raw = manifest.get("created_at")
+        if isinstance(created_raw, str) and created_raw.strip():
+            with suppress(ValueError):
+                created_at = datetime.fromisoformat(created_raw)
+        version = re.sub(r"[^0-9A-Za-z._+-]+", "-", str(manifest.get("version") or "unknown"))
+        version = (version.strip(".-") or "unknown")[:64].strip(".-") or "unknown"
+        return (
+            f"museconnect-backup-{created_at.strftime('%Y%m%d-%H%M%S')}"
+            f"-v{version}-{uuid4().hex[:6]}.zip"
+        )
+
+    def import_uploaded_backup(self, source: Path) -> BackupInfo:
+        """Validate and install an uploaded backup under a server-chosen filename.
+
+        The client-supplied filename is deliberately not accepted here: the
+        stored name comes from a pattern-valid manifest id or is generated
+        locally, so it can never traverse out of the backups directory.
+        """
+        try:
+            size_bytes = source.stat().st_size
+        except OSError:
+            raise ValueError("上传文件无法读取。") from None
+        if size_bytes <= 0:
+            raise ValueError("上传文件为空。")
+        if size_bytes > MAX_BACKUP_UPLOAD_BYTES:
+            raise ValueError("备份文件超过 200 MB 上限。")
+        manifest = self._uploaded_manifest(source)
+
+        backups_dir = self.backups_dir
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        preferred = self._uploaded_backup_name(manifest)
+        stem = preferred.removesuffix(".zip")
+        install_temp: Path | None = None
+        try:
+            for attempt in range(100):
+                filename = (
+                    preferred
+                    if attempt == 0
+                    else f"{stem.rsplit('-', 1)[0]}-{uuid4().hex[:6]}.zip"
+                )
+                if not _BACKUP_PATTERN.fullmatch(filename):
+                    continue
+                target = backups_dir / filename
+                try:
+                    os.link(source, target)
+                except FileExistsError:
+                    continue
+                except OSError:
+                    # Cross-device or filesystems without hard links: copy to a
+                    # private temp file in the backups dir, then link that.
+                    if install_temp is None:
+                        handle, raw = tempfile.mkstemp(
+                            prefix=".upload-install-", suffix=".part", dir=backups_dir
+                        )
+                        install_temp = Path(raw)
+                        try:
+                            with os.fdopen(handle, "wb") as dest, source.open("rb") as src:
+                                shutil.copyfileobj(src, dest, _COPY_CHUNK)
+                        except BaseException:
+                            with suppress(OSError):
+                                install_temp.unlink()
+                            install_temp = None
+                            raise
+                    try:
+                        os.link(install_temp, target)
+                    except FileExistsError:
+                        continue
+                if os.name == "posix":
+                    with suppress(OSError):
+                        os.chmod(target, 0o600)
+                created_at = utc_now()
+                created_raw = manifest.get("created_at")
+                if isinstance(created_raw, str) and created_raw.strip():
+                    with suppress(ValueError):
+                        created_at = datetime.fromisoformat(created_raw)
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=utc_now().tzinfo)
+                return BackupInfo(
+                    backup_id=filename,
+                    filename=filename,
+                    version=str(manifest.get("version") or ""),
+                    size_bytes=size_bytes,
+                    created_at=created_at,
+                    note=str(manifest.get("note") or ""),
+                    include_secrets=manifest.get("include_secrets") is not False,
+                )
+            raise ValueError("无法为上传备份分配文件名，请重试。")
+        finally:
+            if install_temp is not None:
+                with suppress(OSError):
+                    install_temp.unlink()
 
     def prune(self, *, protect: str | None = None, preserve: str | None = None) -> int:
         keep = self._settings.update_backup_keep

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArchiveRestore, ArrowRight, CircleAlert, CircleCheck, Code2, Copy, DatabaseBackup, Download,
   ExternalLink, FlaskConical, Github, History, LoaderCircle, Plus, RefreshCw, Rocket, Server,
-  Settings, ShieldCheck, Terminal, Trash2,
+  Settings, ShieldCheck, Terminal, Trash2, Upload,
 } from "lucide-react";
 import { AlertDialog, RadioGroup } from "radix-ui";
 import Markdown from "react-markdown";
@@ -450,6 +450,7 @@ function BackupPanel({ api, notify, backups }: {
   const [restoreResult, setRestoreResult] = useState<{
     filename: string; preBackupId: string | null; restoredFiles: number;
   }>();
+  const uploadInput = useRef<HTMLInputElement>(null);
   const list = backups.data ?? [];
 
   async function create() {
@@ -461,6 +462,24 @@ function BackupPanel({ api, notify, backups }: {
       notify({ title: "备份已创建", description: created.filename, status: "success" });
     } catch (error) {
       notify({ title: errorText(error, "创建备份失败。"), status: "error" });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function upload(file: File | undefined) {
+    if (!file) return;
+    setBusy("upload");
+    try {
+      const uploaded = await api.uploadBackup(file);
+      await backups.refresh();
+      notify({
+        title: "备份已上传",
+        description: `${uploaded.filename}，可在列表中点恢复。`,
+        status: "success",
+      });
+    } catch (error) {
+      notify({ title: errorText(error, "上传备份失败。"), status: "error" });
     } finally {
       setBusy("");
     }
@@ -517,10 +536,24 @@ function BackupPanel({ api, notify, backups }: {
   return <section className="panel about-backup-panel" aria-labelledby="about-backup-title">
     <header className="about-backup-head">
       <div><DatabaseBackup size={17} aria-hidden="true" /><h2 id="about-backup-title">数据备份</h2></div>
-      <Button size="sm" variant="outline" className="action-button" disabled={busy === "create"}
-        onClick={() => void create()}>
-        {busy === "create" ? <LoaderCircle className="gc-spin" size={14} /> : <Plus size={14} />}立即创建备份
-      </Button>
+      <div className="about-backup-head-actions">
+        <input ref={uploadInput} type="file" accept=".zip,application/zip" hidden
+          aria-label="选择备份 zip 文件"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            void upload(file);
+          }} />
+        <Button size="sm" variant="outline" className="action-button" disabled={!!busy}
+          onClick={() => uploadInput.current?.click()}>
+          {busy === "upload" ? <LoaderCircle className="gc-spin" size={14} /> : <Upload size={14} />}
+          {busy === "upload" ? "上传中" : "上传备份"}
+        </Button>
+        <Button size="sm" variant="outline" className="action-button" disabled={!!busy}
+          onClick={() => void create()}>
+          {busy === "create" ? <LoaderCircle className="gc-spin" size={14} /> : <Plus size={14} />}立即创建备份
+        </Button>
+      </div>
     </header>
     <div className="about-backup-create">
       <input value={note} placeholder="备份备注（可选）" aria-label="备份备注"

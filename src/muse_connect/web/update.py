@@ -3,17 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from muse_connect.core.updater import OnlineUpdateManager, UpdateBusyError, UpdateChecker
+from muse_connect.core.updater import (
+    MAX_BACKUP_UPLOAD_BYTES,
+    OnlineUpdateManager,
+    UpdateBusyError,
+    UpdateChecker,
+)
 from muse_connect.models import UpdateChannel
 
 _HEARTBEAT_SECONDS = 15.0
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 class UpdateApplyRequest(BaseModel):
@@ -108,6 +118,47 @@ def create_update_router(
             include_secrets=body.include_secrets,
         )
         return {"backup": _backup_json(backup)}
+
+    @router.post("/backups/upload", dependencies=admin)
+    async def upload_backup(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            with suppress(ValueError):
+                # Allow a little room for multipart framing around the file.
+                if int(content_length) > MAX_BACKUP_UPLOAD_BYTES + _UPLOAD_CHUNK_BYTES:
+                    raise HTTPException(413, "备份文件超过 200 MB 上限。")
+        backups_dir = update_manager.backups.backups_dir
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        handle, raw = tempfile.mkstemp(
+            prefix=".upload-", suffix=".part", dir=backups_dir
+        )
+        temp_path = Path(raw)
+        try:
+            total = 0
+            with os.fdopen(handle, "wb") as dest:
+                while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
+                    total += len(chunk)
+                    if total > MAX_BACKUP_UPLOAD_BYTES:
+                        raise HTTPException(413, "备份文件超过 200 MB 上限。")
+                    dest.write(chunk)
+            if total == 0:
+                raise HTTPException(400, "上传文件为空。")
+            if os.name == "posix":
+                with suppress(OSError):
+                    os.chmod(temp_path, 0o600)
+            try:
+                backup = await asyncio.to_thread(
+                    update_manager.backups.import_uploaded_backup, temp_path
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except OSError as exc:
+                raise HTTPException(500, "保存上传备份失败。") from exc
+            return {"backup": _backup_json(backup)}
+        finally:
+            with suppress(OSError):
+                temp_path.unlink()
+            await file.close()
 
     @router.post("/backups/{backup_id}/restore", dependencies=admin)
     async def restore_backup(
