@@ -278,7 +278,7 @@ def _read_archive(path: Path) -> dict[str, bytes]:
         return {name: archive.read(name) for name in archive.namelist()}
 
 
-def test_backup_manager_hot_copies_sqlite_and_includes_media(
+def test_backup_manager_hot_copies_sqlite_and_skips_media(
     settings: Settings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -290,6 +290,8 @@ def test_backup_manager_hot_copies_sqlite_and_includes_media(
     (settings.muse_config_dir / "profiles.key").write_bytes(b"key-material")
     (data_dir / "profiles" / "profile-a" / "media").mkdir(parents=True)
     (data_dir / "profiles" / "profile-a" / "media" / "video.mp4").write_bytes(b"x" * 4096)
+    (data_dir / "media").mkdir(parents=True)
+    (data_dir / "media" / "pic.png").write_bytes(b"x" * 4096)
     (data_dir / "profiles" / "profile-a" / "notes.json").write_text("{}", encoding="utf-8")
 
     # An uncommitted writer must not leak into the hot backup.
@@ -314,7 +316,7 @@ def test_backup_manager_hot_copies_sqlite_and_includes_media(
     assert "muse_connect.db" in members and "profiles/profile-a/muse_connect.db" in members
     assert "muse-cli/profiles.key" in members and ".env" in members
     assert "profiles/profile-a/notes.json" in members
-    assert "profiles/profile-a/media/video.mp4" in members
+    assert not any("media/" in name for name in members)
     assert backup.size_bytes == path.stat().st_size
     if os.name == "posix":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -1248,7 +1250,7 @@ def test_backup_without_secrets_redacts_proxy_and_setting_secrets(
 
     backup = BackupManager(settings).create_backup(include_secrets=False)
     members = _read_archive(BackupManager(settings).resolve_backup_path(backup.backup_id))
-    assert "media/a.png" in members
+    assert "media/a.png" not in members
     blob = members["muse_connect.db"]
     for secret in (b"s3cretpw", b"p4ss", b"uuid-1", b"tok-123"):
         assert secret not in blob

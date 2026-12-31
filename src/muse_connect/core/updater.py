@@ -63,7 +63,7 @@ _UPGRADE_COMMANDS: dict[DeployMode, str] = {
 }
 _ACTIVE_STATES = {"preflight", "backing_up", "triggering"}
 _BACKUP_SUFFIXES = (".db-wal", ".db-shm", ".db", ".dbtmp", ".tmp")
-_BACKUP_EXCLUDED_DIRS = {"__pycache__", ".cache", "backups", "node-proxy"}
+_BACKUP_EXCLUDED_DIRS = {"media", "__pycache__", ".cache", "backups", "node-proxy"}
 _BACKUP_PATTERN = re.compile(r"^museconnect-backup-\d{8}-\d{6}-v.+?-[0-9a-f]{6}\.zip$")
 _COPY_CHUNK = 1024 * 1024
 MAX_BACKUP_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -716,7 +716,6 @@ class BackupManager:
                     archive, settings.muse_config_dir, "muse-cli", skip_names=skip
                 )
                 self._add_tree(archive, data_dir / "profiles", "profiles")
-                self._add_tree(archive, data_dir / "media", "media")
                 for name in ("acp_threads.json",):
                     path = data_dir / name
                     if path.is_file():
