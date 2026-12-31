@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { ClipboardPaste, Hand, LoaderCircle, Maximize, Minimize, Monitor, Play, RefreshCw, Send, Square, Undo2 } from "lucide-react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { ChevronDown, ClipboardPaste, Hand, Keyboard, LoaderCircle, Maximize, Minimize, Monitor, Play, RefreshCw, Send, Square, Undo2 } from "lucide-react";
 import type RFB from "@novnc/novnc";
 import { accountName, type Accounts } from "@/components/console/accounts";
 import { Badge, PageHeading, Trouble, type Notify } from "@/components/console/primitives";
@@ -7,7 +7,28 @@ import { Button } from "@/components/motion/button/base";
 import { errorText, PRIMARY_ACCOUNT, type ConsoleApi } from "@/lib/api";
 import type { VmScreenStatus, VmScreenTask } from "@/lib/contracts";
 
+
 const POLL_MS = 5_000;
+
+// X11 keysyms for the keys the soft-keyboard bar sends directly. Printable
+// Latin-1 characters use their code point as the keysym.
+const KEYSYM = { backspace: 0xff08, tab: 0xff09, enter: 0xff0d, controlL: 0xffe3 };
+
+const PUNCT_CODES: Record<string, string> = {
+  " ": "Space", "-": "Minus", "_": "Minus", "=": "Equal", "+": "Equal",
+  "[": "BracketLeft", "{": "BracketLeft", "]": "BracketRight", "}": "BracketRight",
+  "\\": "Backslash", "|": "Backslash", ";": "Semicolon", ":": "Semicolon",
+  "'": "Quote", '"': "Quote", "`": "Backquote", "~": "Backquote",
+  ",": "Comma", "<": "Comma", ".": "Period", ">": "Period", "/": "Slash", "?": "Slash",
+  "!": "Digit1", "@": "Digit2", "#": "Digit3", "$": "Digit4", "%": "Digit5",
+  "^": "Digit6", "&": "Digit7", "*": "Digit8", "(": "Digit9", ")": "Digit0",
+};
+
+function keyCodeFor(char: string): string {
+  if (/^[a-zA-Z]$/.test(char)) return `Key${char.toUpperCase()}`;
+  if (/^[0-9]$/.test(char)) return `Digit${char}`;
+  return PUNCT_CODES[char] ?? "";
+}
 
 function ownerLabel(kind: string) {
   if (!kind) return "—";
@@ -29,9 +50,13 @@ function taskTime(ms: number) {
   return new Date(ms).toLocaleTimeString("zh-CN", { hour12: false });
 }
 
-function VncView({ url, viewOnly, onRetry }: { url: string; viewOnly: boolean; onRetry: () => void }) {
+function VncView({ url, viewOnly, onRetry, clientRef }: {
+  url: string;
+  viewOnly: boolean;
+  onRetry: () => void;
+  clientRef: MutableRefObject<RFB | undefined>;
+}) {
   const host = useRef<HTMLDivElement>(null);
-  const clientRef = useRef<RFB | undefined>(undefined);
   const viewOnlyRef = useRef(viewOnly);
   viewOnlyRef.current = viewOnly;
   const [state, setState] = useState<"opening" | "connected" | "lost" | "denied">("opening");
@@ -92,7 +117,7 @@ function VncView({ url, viewOnly, onRetry }: { url: string; viewOnly: boolean; o
       clientRef.current = undefined;
       target.replaceChildren();
     };
-  }, [url]);
+  }, [url, clientRef]);
 
   return <>
     <div className="vm-screen-view" ref={host} role="group" aria-label="VM 画面" />
@@ -122,7 +147,14 @@ export function VmScreenPage({ api, notify, accounts }: {
   const [clipboardText, setClipboardText] = useState("");
   const [busy, setBusy] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [keyboardText, setKeyboardText] = useState("");
   const stageRef = useRef<HTMLDivElement>(null);
+  const clientRef = useRef<RFB | undefined>(undefined);
+  const keyboardInputRef = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
+  const suppressChangeRef = useRef("");
+  const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const active = status?.active ?? false;
   const accountLabel = accounts.current
@@ -218,6 +250,7 @@ export function VmScreenPage({ api, notify, accounts }: {
   }, [fullscreen]);
 
   useEffect(() => {
+    if (!viewing) setKeyboardOpen(false);
     if (!viewing && fullscreen) exitFullscreen();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewing, fullscreen]);
@@ -287,6 +320,89 @@ export function VmScreenPage({ api, notify, accounts }: {
     }
   }
 
+
+  // Soft-keyboard bar: iOS Safari never raises the keyboard for the noVNC
+  // canvas, so a real input is focused inside the tap gesture instead.
+  // ASCII goes key-by-key through RFB; anything else (Chinese etc.) rides
+  // the clipboard channel and is pasted with Ctrl+V, because RFB keysyms
+  // cannot carry it reliably.
+  function sendKeysym(keysym: number, code: string) {
+    clientRef.current?.sendKey(keysym, code || null);
+  }
+
+  function enqueueSend(job: () => Promise<void>) {
+    sendQueueRef.current = sendQueueRef.current.then(job).catch((error: unknown) => {
+      notify({ title: "发送输入失败", description: errorText(error), status: "error" });
+    });
+  }
+
+  function sendTypedText(text: string) {
+    if (!text) return;
+    enqueueSend(async () => {
+      let pasteRun = "";
+      const flushPaste = async () => {
+        if (!pasteRun) return;
+        const run = pasteRun;
+        pasteRun = "";
+        await api.vmScreenClipboard(run);
+        await new Promise((resolve) => window.setTimeout(resolve, 80));
+        clientRef.current?.sendKey(KEYSYM.controlL, "ControlLeft", true);
+        sendKeysym(0x76, "KeyV");
+        clientRef.current?.sendKey(KEYSYM.controlL, "ControlLeft", false);
+      };
+      for (const char of text) {
+        const code = char.codePointAt(0) ?? 0;
+        if (char === "\n" || char === "\r") {
+          await flushPaste();
+          sendKeysym(KEYSYM.enter, "Enter");
+        } else if (char === "\t") {
+          await flushPaste();
+          sendKeysym(KEYSYM.tab, "Tab");
+        } else if (code >= 0x20 && code <= 0x7e) {
+          await flushPaste();
+          sendKeysym(code, keyCodeFor(char));
+        } else {
+          pasteRun += char;
+        }
+      }
+      await flushPaste();
+    });
+  }
+
+  function openKeyboard() {
+    // Focus must happen synchronously in the tap handler or iOS refuses
+    // to raise the soft keyboard; the input is always mounted for this.
+    keyboardInputRef.current?.focus({ preventScroll: true });
+    setKeyboardOpen(true);
+    if (!takenOver && active) void takeover();
+  }
+
+  function closeKeyboard() {
+    keyboardInputRef.current?.blur();
+    setKeyboardOpen(false);
+  }
+
+  // Keep the bar above the iOS keyboard: the layout viewport does not
+  // shrink, only the visual viewport does.
+  useEffect(() => {
+    if (!keyboardOpen) return;
+    const viewport = window.visualViewport;
+    const stage = stageRef.current;
+    if (!viewport || !stage) return;
+    const update = () => {
+      const covered = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+      stage.style.setProperty("--vm-keyboard-offset", `${covered}px`);
+    };
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+      stage.style.removeProperty("--vm-keyboard-offset");
+    };
+  }, [keyboardOpen]);
+
   async function sendClipboard() {
     if (busy || !clipboardText) return;
     setBusy("clipboard");
@@ -343,7 +459,8 @@ export function VmScreenPage({ api, notify, accounts }: {
             aria-label="VM 画面区域">
             {viewing && sessionToken
               ? <VncView key={`${epoch}:${sessionToken}`} url={api.vmScreenWsUrl(sessionToken)}
-                  viewOnly={!takenOver} onRetry={() => void start(status?.task_id || undefined)} />
+                  viewOnly={!takenOver} clientRef={clientRef}
+                  onRetry={() => void start(status?.task_id || undefined)} />
               : <div className="vm-screen-empty">
                   <span className="empty-icon"><Monitor size={22} /></span>
                   <p>{active
@@ -369,9 +486,72 @@ export function VmScreenPage({ api, notify, accounts }: {
               </button>
             </>}
             <button type="button" className="vm-screen-fsbtn"
+              onClick={keyboardOpen ? closeKeyboard : openKeyboard}
+              aria-label={keyboardOpen ? "收起键盘" : "打开键盘"}>
+              <Keyboard size={16} />键盘
+            </button>
+            <button type="button" className="vm-screen-fsbtn"
               onClick={fullscreen ? exitFullscreen : enterFullscreen}
               aria-label={fullscreen ? "退出全屏" : "全屏查看"}>
               {fullscreen ? <><Minimize size={16} />退出全屏</> : <><Maximize size={16} />全屏</>}
+            </button>
+          </div>}
+          {viewing && <div className="vm-keyboard-bar" data-open={keyboardOpen || undefined}>
+            <input ref={keyboardInputRef} className="vm-keyboard-input" type="text"
+              value={keyboardText} placeholder="输入直接发送到 VM，中文自动粘贴"
+              aria-label="发送键盘输入到 VM"
+              autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
+              enterKeyHint="send"
+              onCompositionStart={() => { composingRef.current = true; }}
+              onCompositionEnd={(event) => {
+                composingRef.current = false;
+                const text = event.data;
+                suppressChangeRef.current = text;
+                setKeyboardText("");
+                sendTypedText(text);
+              }}
+              onBeforeInput={(event) => {
+                const inputType = (event.nativeEvent as InputEvent).inputType;
+                if (composingRef.current) return;
+                if (inputType === "deleteContentBackward" && !keyboardText) {
+                  event.preventDefault();
+                  sendKeysym(KEYSYM.backspace, "Backspace");
+                } else if (inputType === "insertLineBreak" || inputType === "insertParagraph") {
+                  event.preventDefault();
+                  sendKeysym(KEYSYM.enter, "Enter");
+                }
+              }}
+              onKeyDown={(event) => {
+                if (composingRef.current) return;
+                if (event.key === "Backspace" && !keyboardText) {
+                  event.preventDefault();
+                  sendKeysym(KEYSYM.backspace, "Backspace");
+                } else if (event.key === "Enter") {
+                  event.preventDefault();
+                  sendKeysym(KEYSYM.enter, "Enter");
+                } else if (event.key === "Tab") {
+                  event.preventDefault();
+                  sendKeysym(KEYSYM.tab, "Tab");
+                }
+              }}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (composingRef.current) {
+                  setKeyboardText(value);
+                  return;
+                }
+                if (suppressChangeRef.current && value === suppressChangeRef.current) {
+                  suppressChangeRef.current = "";
+                  setKeyboardText("");
+                  return;
+                }
+                suppressChangeRef.current = "";
+                setKeyboardText("");
+                sendTypedText(value);
+              }} />
+            <button type="button" className="vm-keyboard-close" onClick={closeKeyboard}
+              aria-label="收起键盘">
+              <ChevronDown size={18} />收起
             </button>
           </div>}
           </div>
@@ -386,6 +566,10 @@ export function VmScreenPage({ api, notify, accounts }: {
                 onClick={() => void release()} disabled={!active || !!busy}>
                 <Undo2 size={15} />{busy === "release" ? "释放中…" : "释放控制"}
               </Button>
+              <Button variant="outline" size="sm" className="action-button"
+                onClick={keyboardOpen ? closeKeyboard : openKeyboard} disabled={!viewing}>
+                <Keyboard size={15} />{keyboardOpen ? "收起键盘" : "键盘输入"}
+              </Button>
               <label className="vm-screen-checkbox">
                 <input type="checkbox" checked={closeBrowser} disabled={!active || !!busy}
                   onChange={(event) => setCloseBrowser(event.target.checked)} />
@@ -394,7 +578,7 @@ export function VmScreenPage({ api, notify, accounts }: {
             </div>
             <p className="vm-screen-hint">
               {takenOver
-                ? "你正在控制画面，点击画面后可用鼠标和键盘操作；用完请释放控制。"
+                ? "你正在控制画面：点击画面操作鼠标，点「键盘输入」在手机上打字（中文自动粘贴）；用完请释放控制。"
                 : "当前为只读观看。接管后才能在画面中操作；停止查看只断开本页画面，不关闭 VM 浏览器。"}
             </p>
           </section>
