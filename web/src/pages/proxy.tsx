@@ -29,7 +29,7 @@ const modes = [
   { id: "default", label: "跟随全局" }, { id: "direct", label: "直连" }, { id: "custom", label: "自定义" },
 ] as const;
 const fieldClasses = { label: "proxy-field-label", field: "proxy-input-surface", input: "proxy-input-text" };
-const urlPlaceholder = "http://127.0.0.1:7890 或 socks5://user:pass@host:1080";
+const urlPlaceholder = "socks5://user:pass@host:1080 或粘贴 hy2/vless/vmess/trojan/ss 节点链接";
 const errorTitles = { save: "保存代理配置失败", reset: "恢复默认失败", test: "连通性检测失败" };
 type Operation = keyof typeof errorTitles;
 

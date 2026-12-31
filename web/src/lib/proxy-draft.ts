@@ -39,10 +39,22 @@ export function proxyPayload(draft: ProxyDraft): ProxyDraft {
   };
 }
 
+const nodeSchemes = /^(hysteria2|hy2|vless|vmess|trojan|ss):\/\//i;
+
 function addressIssue(value: string, savedMasked: string) {
   if (!value) return;
-  if (/[ \t\r\n]/.test(value) || !/^(https?|socks5h?):\/\/[^/?#]/i.test(value)) {
-    return "请输入有效的 HTTP(S) 或 SOCKS5 代理地址。";
+  if (/[ \t\r\n]/.test(value)) {
+    return "代理地址不能包含空格或换行符。";
+  }
+  if (nodeSchemes.test(value)) {
+    // Node share link; detailed parsing happens on the server.
+    if (value !== savedMasked && savedMasked.includes("://***@") && value.includes("://***@")) {
+      return "地址已修改，请重新粘贴完整的节点链接。";
+    }
+    return;
+  }
+  if (!/^(https?|socks5h?):\/\/[^/?#]/i.test(value)) {
+    return "请输入 HTTP(S)/SOCKS5 代理地址，或粘贴 hy2/vless/vmess/trojan/ss 节点链接。";
   }
   try {
     const url = new URL(value);

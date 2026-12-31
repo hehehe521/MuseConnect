@@ -12,6 +12,8 @@ RUN npm run build \
        fi \
     && test -f /web-static/index.html
 
+FROM ghcr.io/sagernet/sing-box:v1.14.12 AS sing-box
+
 FROM python:3.11-slim
 WORKDIR /app
 
@@ -27,6 +29,8 @@ ENV PYTHONUNBUFFERED=1 \
     UV_NO_CACHE=1
 
 COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /uvx /usr/local/bin/
+# Node-link proxy core (hy2/vless/vmess/trojan/ss -> local socks5)
+COPY --from=sing-box /usr/local/bin/sing-box /usr/local/bin/sing-box
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates \

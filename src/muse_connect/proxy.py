@@ -15,6 +15,14 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 from pydantic import BaseModel, Field
 
+from muse_connect.node_proxy import (
+    NodeProxyError,
+    NodeProxySupervisor,
+    is_node_link,
+    mask_node_link,
+    parse_node_link,
+)
+
 if TYPE_CHECKING:
     from muse_connect.config import Settings
     from muse_connect.store import StateStore
@@ -141,9 +149,16 @@ def validate_proxy_url(raw: str) -> str:
     except ValueError:
         raise ProxyValidationError("代理地址格式无效，请检查协议、主机与端口。") from None
     scheme = parsed.scheme.lower()
+    if is_node_link(cleaned):
+        try:
+            parse_node_link(cleaned)
+        except NodeProxyError as exc:
+            raise ProxyValidationError(str(exc)) from None
+        return cleaned
     if scheme not in ALLOWED_PROXY_SCHEMES:
         raise ProxyValidationError(
-            "代理协议仅支持 http://、https://、socks5:// 或 socks5h://。"
+            "代理协议仅支持 http://、https://、socks5://、socks5h://，"
+            "或 hy2/vless/vmess/trojan/ss 节点链接。"
         )
     if not parsed.hostname:
         raise ProxyValidationError("代理地址缺少主机名。")
@@ -157,6 +172,8 @@ def mask_proxy_url(raw: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
         return ""
+    if is_node_link(cleaned):
+        return mask_node_link(cleaned)
     try:
         parsed = urlsplit(validate_proxy_url(cleaned))
         port_number = parsed.port
@@ -181,6 +198,8 @@ def proxy_has_auth(raw: str) -> bool:
     cleaned = raw.strip()
     if not cleaned:
         return False
+    if is_node_link(cleaned):
+        return True
     try:
         parsed = urlsplit(cleaned)
     except ValueError:
@@ -293,11 +312,27 @@ def build_proxy_config_from_settings(settings: Settings) -> ProxyConfig:
     )
 
 
+def _effective_proxy_url(
+    raw: str, supervisor: NodeProxySupervisor | None
+) -> str:
+    """Node links become a local socks5 URL served by sing-box."""
+    cleaned = validate_proxy_url(raw)
+    if is_node_link(cleaned):
+        if supervisor is None:
+            raise ProxyError("节点代理未初始化，无法使用节点链接。")
+        try:
+            return supervisor.local_url(cleaned)
+        except NodeProxyError as exc:
+            raise ProxyError(str(exc)) from None
+    return cleaned
+
+
 def resolve_proxy_for_config(
     config: ProxyConfig,
     scope: ProxyScope | str,
     *,
     target_url: str | None = None,
+    supervisor: NodeProxySupervisor | None = None,
 ) -> str | None:
     """Resolve effective proxy URL for a scope, enforcing proxy_only fail-closed semantics."""
     if target_url:
@@ -335,8 +370,8 @@ def resolve_proxy_for_config(
                 f"已开启「仅走代理」模式，但未为 {scope} 配置有效代理地址，已拦截直连请求。"
             )
         try:
-            return validate_proxy_url(candidate)
-        except ProxyValidationError as exc:
+            return _effective_proxy_url(candidate, supervisor)
+        except (ProxyValidationError, ProxyError) as exc:
             raise ProxyRequiredError(
                 f"已开启「仅走代理」模式，但代理配置无效（{exc}），已拦截直连请求。"
             ) from None
@@ -346,8 +381,12 @@ def resolve_proxy_for_config(
     if rule.mode == "direct":
         return None
     if rule.mode == "custom":
-        return validate_proxy_url(rule.url) if rule.url.strip() else None
-    return validate_proxy_url(config.default_proxy) if config.default_proxy.strip() else None
+        return _effective_proxy_url(rule.url, supervisor) if rule.url.strip() else None
+    return (
+        _effective_proxy_url(config.default_proxy, supervisor)
+        if config.default_proxy.strip()
+        else None
+    )
 
 
 ProxyChangeCallback = Callable[[ProxyConfig], Awaitable[None]]
@@ -363,6 +402,24 @@ class ProxyManager:
         self._source: Literal["env", "runtime"] = "env"
         self._callbacks: list[ProxyChangeCallback] = []
         self._lock = asyncio.Lock()
+        self._node_supervisor = NodeProxySupervisor(settings.data_dir / "node-proxy")
+
+    @property
+    def node_supervisor(self) -> NodeProxySupervisor:
+        return self._node_supervisor
+
+    def _configured_node_links(self, config: ProxyConfig | None = None) -> set[str]:
+        cfg = config or self._config
+        if not cfg.enabled and not cfg.proxy_only:
+            return set()
+        links = {cfg.default_proxy} if is_node_link(cfg.default_proxy) else set()
+        for rule in cfg.services.values():
+            if rule.mode == "custom" and is_node_link(rule.url):
+                links.add(rule.url)
+        return links
+
+    def _sync_node_processes(self) -> None:
+        self._node_supervisor.sync(self._configured_node_links())
 
     @property
     def config(self) -> ProxyConfig:
@@ -396,6 +453,7 @@ class ProxyManager:
         if not raw:
             self._config = self._env_config.model_copy(deep=True)
             self._source = "env"
+            self._sync_node_processes()
             return
         try:
             loaded = ProxyConfig.model_validate(json.loads(raw))
@@ -411,6 +469,7 @@ class ProxyManager:
             )
             self._config = ProxyConfig(proxy_only=True)
             self._source = "runtime"
+        self._sync_node_processes()
 
     def build_candidate(self, payload: ProxyUpdateRequest) -> ProxyConfig:
         current = self._config
@@ -458,6 +517,7 @@ class ProxyManager:
             await store.set_kv(PROXY_KV_KEY, candidate.model_dump_json())
             self._config = candidate
             self._source = "runtime"
+        self._sync_node_processes()
         await self._notify_listeners()
         return self.to_view()
 
@@ -473,6 +533,7 @@ class ProxyManager:
             await store.set_kv(PROXY_KV_KEY, candidate.model_dump_json())
             self._config = candidate
             self._source = "runtime"
+        self._sync_node_processes()
         await self._notify_listeners()
         return self.to_view()
 
@@ -481,6 +542,7 @@ class ProxyManager:
             await store.set_kv(PROXY_KV_KEY, "")
             self._config = self._env_config.model_copy(deep=True)
             self._source = "env"
+        self._sync_node_processes()
         await self._notify_listeners()
         return self.to_view()
 
@@ -493,7 +555,9 @@ class ProxyManager:
                 logger.warning("Proxy hot-reload listener failed (%s)", type(exc).__name__)
 
     def resolve(self, scope: ProxyScope | str, *, target_url: str | None = None) -> str | None:
-        return resolve_proxy_for_config(self._config, scope, target_url=target_url)
+        return resolve_proxy_for_config(
+            self._config, scope, target_url=target_url, supervisor=self._node_supervisor
+        )
 
     def httpx_client_kwargs(
         self,
@@ -525,8 +589,10 @@ class ProxyManager:
         for scope in ALL_PROXY_SCOPES:
             rule = cfg.services.get(scope, ProxyServiceRule(mode="default"))
             try:
-                resolved = resolve_proxy_for_config(cfg, scope)
-            except (ProxyRequiredError, ProxyValidationError) as exc:
+                resolved = resolve_proxy_for_config(
+                    cfg, scope, supervisor=self._node_supervisor
+                )
+            except (ProxyRequiredError, ProxyValidationError, ProxyError) as exc:
                 views[scope] = ProxyServiceRuleView(
                     mode=rule.mode,
                     url_masked=mask_proxy_url(rule.url),
@@ -547,7 +613,13 @@ class ProxyManager:
                         url_masked=mask_proxy_url(rule.url),
                         has_auth=proxy_has_auth(rule.url),
                         effective_action="proxy",
-                        effective_proxy_masked=mask_proxy_url(resolved),
+                        effective_proxy_masked=mask_proxy_url(
+                            rule.url
+                            if rule.mode == "custom" and is_node_link(rule.url)
+                            else cfg.default_proxy
+                            if is_node_link(cfg.default_proxy)
+                            else resolved
+                        ),
                         note=note,
                     )
                 else:
@@ -574,6 +646,12 @@ class ProxyManager:
         self, candidate: ProxyUpdateRequest | None = None
     ) -> ProxyTestResponse:
         config = self.build_candidate(candidate) if candidate is not None else self._config
+        if candidate is not None:
+            # Start node processes for the candidate so probes can use them;
+            # restored to the saved config afterwards.
+            self._node_supervisor.sync(
+                self._configured_node_links(config) | self._configured_node_links()
+            )
         probes: list[tuple[ProxyScope, str, str, bool]] = [
             ("muse", "Muse.ai 上游", "https://muse.ai/", False),
             ("telegram", "Telegram Bot API", "https://api.telegram.org/", False),
@@ -584,10 +662,12 @@ class ProxyManager:
             scope: ProxyScope, label: str, url: str, parse_ip: bool
         ) -> ProxyProbeResult:
             try:
-                proxy_url = resolve_proxy_for_config(config, scope, target_url=url)
+                proxy_url = resolve_proxy_for_config(
+                    config, scope, target_url=url, supervisor=self._node_supervisor
+                )
                 if proxy_url is None and config.proxy_only:
                     raise ProxyRequiredError("当前已开启「仅走代理」模式，已拦截直连探测。")
-            except ProxyRequiredError as exc:
+            except (ProxyRequiredError, ProxyError) as exc:
                 return ProxyProbeResult(
                     scope=scope,
                     label=label,
@@ -597,7 +677,13 @@ class ProxyManager:
                     detail=str(exc),
                 )
 
-            masked = mask_proxy_url(proxy_url or "")
+            rule = config.services.get(scope)
+            original = (
+                rule.url
+                if rule is not None and rule.mode == "custom" and rule.url.strip()
+                else config.default_proxy
+            )
+            masked = mask_proxy_url(original) if is_node_link(original) else mask_proxy_url(proxy_url or "")
             started = time.perf_counter()
             try:
                 async with httpx.AsyncClient(
@@ -648,9 +734,13 @@ class ProxyManager:
                     detail=f"连接失败（{type(exc).__name__}）",
                 )
 
-        results = list(
-            await asyncio.gather(*(run_probe(*probe) for probe in probes))
-        )
+        try:
+            results = list(
+                await asyncio.gather(*(run_probe(*probe) for probe in probes))
+            )
+        finally:
+            if candidate is not None:
+                self._sync_node_processes()
         exit_ip = next((r.exit_ip for r in results if r.exit_ip), None)
         overall_ok = all(r.ok for r in results[:2])
         return ProxyTestResponse(

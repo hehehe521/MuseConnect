@@ -74,3 +74,18 @@ test("previews saved and dirty routes with proxy-only blocking", () => {
   const invalid = proxyPayload({ ...draft, services: { ...draft.services, tts: { mode: "custom", url: "bad" } } });
   assert.equal(proxyRoutePreview(view, invalid, "tts", true).label, "代理地址无效");
 });
+
+test("accepts node share links as proxy addresses", () => {
+  const draft = proxyPayload(proxyDraft(view));
+  for (const link of [
+    "hysteria2://fakepass@node.example.com:443?sni=node.example.com#n",
+    "hy2://fakepass@node.example.com:443",
+    "vless://11111111-2222-3333-4444-555555555555@node.example.com:443?security=tls",
+    "vmess://eyJhZGQiOiJub2RlLmV4YW1wbGUuY29tIn0=",
+    "trojan://fakepass@node.example.com:443",
+    "ss://YWVzLTI1Ni1nY206ZmFrZXBhc3M=@node.example.com:8388",
+  ]) {
+    const payload = proxyPayload({ ...draft, default_proxy: link });
+    assert.equal(proxyFieldErrors(payload, view).default_proxy, undefined, link);
+  }
+});
