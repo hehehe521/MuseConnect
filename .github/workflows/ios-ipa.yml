@@ -1,15 +1,15 @@
 # Builds an unsigned IPA for sideloading (AltStore / SideStore re-sign it
 # with the user's own Apple ID on install).
 #
-# Note: this workflow lives on the feature/vm-and-ios-shell branch. If the
-# repository's Actions are disabled for the branch/fork, enable them on the
-# GitHub "Actions" page first; you can also start a build manually there via
-# "iOS IPA (unsigned)" -> "Run workflow" (workflow_dispatch).
+# Pushes to main (or the feature branch) touching ios/** build automatically;
+# you can also start a build manually via "iOS IPA (unsigned)" ->
+# "Run workflow" (workflow_dispatch).
 name: iOS IPA (unsigned)
 
 on:
   push:
     branches:
+      - main
       - feature/vm-and-ios-shell
     paths:
       - "ios/**"
