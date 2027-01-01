@@ -1,6 +1,6 @@
 import type {
   AboutInfo, AcpCleanupResponse, AcpStatusResponse, ActivityEvent, ActivityPage, ApprovalRequest, BackupInfo, BackupRestoreResult, ChatSendResponse, CompatCleanupResponse, CompatStatus,
-  AccountRouting, CredentialSubmitRequest, CredentialSubmitResult, GatewayStatus, GroupChat, GroupDeliveryRecord, GroupMember, GroupMessage, GroupOutputBinding, GroupOutputCandidate,
+  AccountRouting, ApprovalRecordPage, CredentialSubmitRequest, CredentialSubmitResult, GatewayStatus, GroupChat, GroupDeliveryRecord, GroupMember, GroupMessage, GroupOutputBinding, GroupOutputCandidate,
   Health, ImChannel, InfoOverview, InboundTriggerMode, LoginOptions, LoginProgress, LoginScreenGrant, MemberAccentColor,
   MuseAccount, MuseActivityInfo, RoutingChange, MuseConnectorInfo, MuseFileInfo, MuseGoalInfo, MuseMailInfo, MuseMessage,
   MuseSearchHit, MuseSession, MuseTaskInfo, OrchestrationMode, OutputSyncMode, ProactivePushConfig, ProxyConfigView, ProxyTestResponse, ProxyUpdateRequest,
@@ -395,6 +395,18 @@ export function createApi(token: string, accountId = PRIMARY_ACCOUNT) {
     submitCredential: (body: CredentialSubmitRequest) =>
       post<CredentialSubmitResult>("/api/credentials/submit", body),
     approvals: async (signal?: AbortSignal) => (await get<{ approvals: ApprovalRequest[] }>("/api/approvals", signal)).approvals,
+    approvalRecords: (
+      params: { accountId: string; result: string; page: number; pageSize: number },
+      signal?: AbortSignal,
+    ) => {
+      const query = new URLSearchParams({
+        account_id: params.accountId,
+        result: params.result,
+        page: String(params.page),
+        page_size: String(params.pageSize),
+      });
+      return get<ApprovalRecordPage>(`/api/approval-records?${query}`, signal);
+    },
     decide: (
       id: string,
       decision: string,

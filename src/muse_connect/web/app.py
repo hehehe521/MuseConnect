@@ -1705,6 +1705,17 @@ def create_app(
                 headers={"Retry-After": str(delay)},
             ) from None
 
+    @api.get("/approval-records")
+    async def approval_records(
+        account_id: str = Query(default="all"),
+        result: str = Query(default="all", pattern="^(all|auto|manual|abnormal)$"),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=30, ge=1, le=200),
+    ) -> dict[str, Any]:
+        return await accounts.approval_records(
+            account=account_id, result=result, page=page, page_size=page_size
+        )
+
     @api.post("/approvals/{approval_id}/decide")
     async def decide_approval(
         approval_id: str,

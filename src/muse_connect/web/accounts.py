@@ -809,6 +809,117 @@ class AccountManager:
             finally:
                 await store.close()
 
+    async def approval_records(
+        self,
+        *,
+        account: str = "all",
+        result: str = "all",
+        page: int = 1,
+        page_size: int = 30,
+    ) -> dict:
+        """Merged approval history across accounts, newest first.
+
+        Reads each account's retained activity events directly (kind=approval)
+        instead of the live feed, whose small all-kinds window can contain no
+        approval events at all for a quiet account. A YOLO decision records
+        both a YOLO_* event and a paired "已提交审批决定"; the pair is
+        collapsed so one approval appears once, as automatic.
+        """
+        records = await self._records()
+        if account == "all":
+            keys = list(records)
+        else:
+            self._require(records, account)
+            keys = [account]
+        abnormal_labels = {
+            "YOLO_UNCONFIRMED": "等待确认",
+            "YOLO_NO_ALLOW": "无允许选项",
+            "YOLO_SUBMIT_TIMEOUT": "提交超时",
+            "YOLO_DENIED": "未允许",
+            "YOLO_EXPIRED": "已过期",
+            "APPROVAL_READ_TIMEOUT": "读取超时",
+            "APPROVAL_READ_FAILED": "读取失败",
+        }
+        rows: list[dict] = []
+        for key in keys:
+            events, _, _, _, _ = await self.history_page(
+                key, limit=1000, offset=0, kind="approval"
+            )
+            yolo_terminal = {
+                str(event.metadata.get("approval_id"))
+                for event in events
+                if str(event.metadata.get("code") or "")
+                in ("YOLO_APPROVED", "YOLO_DENIED", "YOLO_EXPIRED")
+                and event.metadata.get("approval_id")
+            }
+            for event in events:
+                meta = event.metadata or {}
+                code = str(meta.get("code") or "")
+                status = str(meta.get("status") or "")
+                if event.title == "已提交审批决定" and str(
+                    meta.get("approval_id") or ""
+                ) in yolo_terminal:
+                    continue
+                if code == "YOLO_APPROVED":
+                    category, label = "auto", "自动批准"
+                elif code in abnormal_labels:
+                    category, label = "abnormal", abnormal_labels[code]
+                elif event.title == "已提交审批决定":
+                    category = "manual"
+                    label = {
+                        "approved": "手动批准",
+                        "denied": "手动拒绝",
+                        "expired": "手动决定（已过期）",
+                    }.get(status, "手动决定")
+                elif event.title == "Muse 请求审批":
+                    category, label = "manual", "待处理"
+                elif code == "APPROVAL_READ_RECOVERED":
+                    category, label = "other", "已恢复"
+                elif "yolo_mode" in meta:
+                    category, label = "other", event.title
+                elif event.level in ("warn", "error"):
+                    category, label = "abnormal", event.title
+                else:
+                    category, label = "other", event.title
+                rows.append(
+                    {
+                        "id": f"{key}:{event.id}",
+                        "account_id": key,
+                        "category": category,
+                        "result_label": label,
+                        "title": event.title,
+                        "detail": event.detail,
+                        "level": event.level,
+                        "status": status or None,
+                        "code": code or None,
+                        "created_at": event.created_at.isoformat(),
+                        "_sort": (event.created_at, event.id or 0),
+                    }
+                )
+        rows.sort(key=lambda row: row["_sort"], reverse=True)
+        counts = {
+            name: sum(1 for row in rows if row["category"] == name)
+            for name in ("auto", "manual", "abnormal")
+        }
+        counts["all"] = len(rows)
+        if result != "all":
+            rows = [row for row in rows if row["category"] == result]
+        total = len(rows)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, total_pages)
+        start = (page - 1) * page_size
+        page_rows = rows[start : start + page_size]
+        for row in page_rows:
+            row.pop("_sort", None)
+        return {
+            "records": page_rows,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "counts": counts,
+        }
+
     async def list(self) -> list[dict]:
         records = await self._records()
         self._sync_account_proxies(records)

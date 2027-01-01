@@ -1116,6 +1116,28 @@ export interface ActivityPage {
   warnings: number;
 }
 
+export interface ApprovalRecord {
+  id: string;
+  account_id: string;
+  category: "auto" | "manual" | "abnormal" | "other";
+  result_label: string;
+  title: string;
+  detail: string;
+  level: ActivityEvent["level"];
+  status: string | null;
+  code: string | null;
+  created_at: string;
+}
+
+export interface ApprovalRecordPage {
+  records: ApprovalRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  counts: { all: number; auto: number; manual: number; abnormal: number };
+}
+
 export interface VmScreenTask {
   task_id: string;
   control_owner: string;

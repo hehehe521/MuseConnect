@@ -389,3 +389,53 @@ def test_activities_server_pagination_and_filtered_export(tmp_path):
         assert exported.status_code == 200
         assert exported.json()["count"] == 2
         assert exported.json()["levels"] == {"error": 2}
+
+
+def test_approval_records_classify_dedupe_and_filter(tmp_path):
+    app = build_runtime(isolated_settings(tmp_path, ADMIN_TOKEN="local-test"))
+    with TestClient(app) as client:
+        primary = app.state.context
+
+        async def seed():
+            samples = [
+                # A YOLO decision records a pair; it must appear once, as auto.
+                ("info", "已提交审批决定", "自动事项", {"approval_id": "a1", "status": "approved"}),
+                ("success", "YOLO 模式已自动批准", "自动事项",
+                 {"approval_id": "a1", "code": "YOLO_APPROVED", "status": "approved"}),
+                ("info", "已提交审批决定", "手动事项", {"approval_id": "a2", "status": "denied"}),
+                ("warn", "Muse 读取审批超时", "超时", {"code": "APPROVAL_READ_TIMEOUT"}),
+                ("info", "Muse 新消息", "不是审批", {}),
+            ]
+            for level, title, detail, metadata in samples:
+                await primary.store.record_activity(
+                    level=level,
+                    kind="message" if title == "Muse 新消息" else "approval",
+                    title=title,
+                    detail=detail,
+                    channel="web",
+                    metadata=metadata,
+                )
+
+        client.portal.call(seed)
+
+        data = client.get("/api/approval-records", headers=HEADERS).json()
+        assert data["counts"] == {"all": 3, "auto": 1, "manual": 1, "abnormal": 1}
+        assert [row["result_label"] for row in data["records"]] == [
+            "读取超时", "手动拒绝", "自动批准",
+        ]
+        assert all(row["account_id"] == "default" for row in data["records"])
+
+        auto = client.get(
+            "/api/approval-records", params={"result": "auto"}, headers=HEADERS
+        ).json()
+        assert auto["total"] == 1 and auto["records"][0]["detail"] == "自动事项"
+
+        page = client.get(
+            "/api/approval-records", params={"page": 2, "page_size": 2}, headers=HEADERS
+        ).json()
+        assert page["total_pages"] == 2 and len(page["records"]) == 1
+
+        unknown = client.get(
+            "/api/approval-records", params={"account_id": "0" * 32}, headers=HEADERS
+        )
+        assert unknown.status_code == 404

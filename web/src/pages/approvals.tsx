@@ -1,12 +1,13 @@
-import { useRef, useState, type FormEvent } from "react";
-import { Activity, CircleCheck, KeyRound, RefreshCw, ShieldCheck, Zap } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Activity, ChevronLeft, ChevronRight, CircleCheck, KeyRound, RefreshCw, ShieldCheck, Zap } from "lucide-react";
 import { ApprovalCard, type ApprovalCardStatus } from "@/components/agents/approval-card";
+import { accountName } from "@/components/console/accounts";
 import { Button } from "@/components/motion/button/base";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/motion/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { Badge, Busy, EmptyState, PageHeading, Trouble, type Notify } from "@/components/console/primitives";
 import type { Resource } from "@/hooks/use-resource";
 import { ApiError, errorText, type ConsoleApi } from "@/lib/api";
-import type { ActivityEvent, ApprovalChoice, ApprovalRequest } from "@/lib/contracts";
+import type { ActivityEvent, ApprovalChoice, ApprovalRecordPage, ApprovalRequest, MuseAccount } from "@/lib/contracts";
 import { stampLabel } from "@/lib/presentation";
 
 const statuses = {
@@ -14,10 +15,12 @@ const statuses = {
 } as const satisfies Record<ApprovalRequest["status"], ApprovalCardStatus>;
 const categories: Record<string, string> = { action: "操作", tool: "工具", email: "邮件", permission: "权限", mock: "模拟" };
 const labels = { inputRequired: "待处理", submitting: "提交中", approved: "已批准", rejected: "已拒绝", expired: "已过期" };
-const filters = [
-  { id: "all", name: "全部" }, { id: "pending", name: "待处理" }, { id: "done", name: "已处理" },
+const resultFilters = [
+  { id: "all", name: "全部" }, { id: "auto", name: "自动批准" },
+  { id: "manual", name: "手动决定" }, { id: "abnormal", name: "异常" },
 ] as const;
-type ApprovalFilter = typeof filters[number]["id"];
+type ResultFilter = typeof resultFilters[number]["id"];
+const RECORD_PAGE_SIZE = 30;
 
 const defaultChoices: ApprovalChoice[] = [
   { id: "approve", label: "批准", style: "primary" }, { id: "deny", label: "拒绝", style: "danger" },
@@ -165,7 +168,7 @@ function ApprovalCredentialBox({
   );
 }
 
-export function ApprovalsPage({ approvals, api, notify, onDecided, yoloMode, events, readFailures, showLogs, onModeChange }: {
+export function ApprovalsPage({ approvals, api, notify, onDecided, yoloMode, events, readFailures, showLogs, onModeChange, accounts }: {
   approvals: Resource<ApprovalRequest[]>;
   api: ConsoleApi;
   notify: Notify;
@@ -175,20 +178,70 @@ export function ApprovalsPage({ approvals, api, notify, onDecided, yoloMode, eve
   showLogs: () => void;
   onModeChange: (enabled: boolean) => void;
   onDecided: (saved: ApprovalRequest) => void;
+  accounts: MuseAccount[];
 }) {
-  const [filter, setFilter] = useState<ApprovalFilter>("all");
   const [processing, setProcessing] = useState<Record<string, string>>({});
   const [selectedCreds, setSelectedCreds] = useState<Record<string, string>>({});
   const [togglingYolo, setTogglingYolo] = useState(false);
   const locked = useRef(new Set<string>());
   const yoloEnabled = yoloMode;
-  const automated = events.filter((event) => event.kind === "approval" && event.metadata?.code?.startsWith("YOLO_")).slice(0, 20);
   const entries = approvals.data ?? [];
-  const pending = entries.filter(({ status }) => status === "pending").length;
-  const shown = entries
-    .filter(({ status }) => filter === "all" || (status === "pending") === (filter === "pending"))
-    .sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending")
-      || Date.parse(b.created_at) - Date.parse(a.created_at));
+  const pendingEntries = entries
+    .filter(({ status }) => status === "pending")
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+
+  // Approval history comes from the records endpoint, which reads each
+  // account's stored events directly. The live feed only holds the latest
+  // few dozen events of all kinds, so a quiet account showed no records.
+  const [accountFilter, setAccountFilter] = useState("all");
+  const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
+  const [recordPage, setRecordPage] = useState(1);
+  const [records, setRecords] = useState<ApprovalRecordPage>();
+  const [recordsLoading, setRecordsLoading] = useState(true);
+  const [recordsError, setRecordsError] = useState<unknown>();
+  const [recordsRefresh, setRecordsRefresh] = useState(0);
+  const latestApprovalEvent = events.find((event) => event.kind === "approval");
+  const latestApprovalKey = latestApprovalEvent
+    ? `${latestApprovalEvent.id}:${latestApprovalEvent.created_at}` : "";
+  const seenApprovalKey = useRef("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setRecordsLoading(true);
+    void api.approvalRecords(
+      { accountId: accountFilter, result: resultFilter, page: recordPage, pageSize: RECORD_PAGE_SIZE },
+      controller.signal,
+    ).then(
+      (data) => {
+        if (controller.signal.aborted) return;
+        setRecords(data);
+        setRecordsError(undefined);
+        if (data.page !== recordPage) setRecordPage(data.page);
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setRecordsError(error);
+      },
+    ).finally(() => {
+      if (!controller.signal.aborted) setRecordsLoading(false);
+    });
+    return () => controller.abort();
+  }, [api, accountFilter, resultFilter, recordPage, recordsRefresh]);
+
+  useEffect(() => {
+    if (!latestApprovalKey || seenApprovalKey.current === latestApprovalKey) return;
+    const first = seenApprovalKey.current === "";
+    seenApprovalKey.current = latestApprovalKey;
+    if (!first && recordPage === 1) setRecordsRefresh((count) => count + 1);
+  }, [latestApprovalKey, recordPage]);
+
+  const accountLabel = (id: string) => {
+    const account = accounts.find((item) => item.id === id);
+    return account ? accountName(account) : id === "default" ? "初始账号" : "已移除账号";
+  };
+  const resultTone = (category: string) =>
+    category === "auto" ? "success" as const
+      : category === "abnormal" ? "warning" as const
+        : category === "manual" ? "info" as const : "neutral" as const;
 
   async function decide(
     approval: ApprovalRequest,
@@ -207,6 +260,7 @@ export function ApprovalsPage({ approvals, api, notify, onDecided, yoloMode, eve
         description: saved.title,
         status: "success",
       });
+      setRecordsRefresh((count) => count + 1);
     } catch (error) {
       notify({ title: "提交决定失败", description: errorText(error), status: "error" });
       if (error instanceof ApiError && [404, 409].includes(error.status)) void approvals.refresh();
@@ -232,7 +286,7 @@ export function ApprovalsPage({ approvals, api, notify, onDecided, yoloMode, eve
         description: next ? "当前账号的全部审批请求将自动放行。" : "当前账号已恢复人工审批。",
         status: "success",
       });
-      setFilter("all");
+      setRecordsRefresh((count) => count + 1);
     } catch (error) {
       notify({ title: "切换 YOLO 模式失败", description: errorText(error), status: "error" });
     } finally {
@@ -248,92 +302,153 @@ export function ApprovalsPage({ approvals, api, notify, onDecided, yoloMode, eve
           onClick={() => void toggleYolo()} disabled={togglingYolo} aria-pressed={yoloEnabled}>
           <Zap size={15} aria-hidden="true" />{yoloEnabled ? "关闭 YOLO" : "开启 YOLO"}
         </Button>
-        {yoloEnabled ? <Button variant="outline" size="sm" className="action-button" onClick={showLogs}>
+        <Button variant="outline" size="sm" className="action-button"
+          onClick={() => { void approvals.refresh(); setRecordsRefresh((count) => count + 1); }}
+          disabled={recordsLoading}>
+          <RefreshCw size={15} className={recordsLoading ? "motion-safe:animate-spin" : ""} />刷新
+        </Button>
+        <Button variant="outline" size="sm" className="action-button" onClick={showLogs}>
           <Activity size={15} />查看日志
-        </Button> : <Button variant="outline" size="sm" className="action-button" onClick={() => void approvals.refresh()} disabled={approvals.loading}>
-          <RefreshCw size={15} className={approvals.loading ? "motion-safe:animate-spin" : ""} />刷新
-        </Button>}
+        </Button>
       </PageHeading>
-      {yoloEnabled ? <>
-        {readFailures > 0 && <div className="approval-retrying" role="status">
-          <RefreshCw size={16} />审批服务暂未响应，YOLO 将自动重试。
-        </div>}
-        {automated.length ? <section className="panel auto-approvals">
-          <h2>最近自动审批</h2>
-          {automated.map((event) => <article key={event.id}>
-            <div><strong>{event.title}</strong>{event.detail && <p>{event.detail}</p>}</div>
-            <time dateTime={event.created_at}>{stampLabel(event.created_at)}</time>
-          </article>)}
-        </section> : !readFailures && <EmptyState icon={<ShieldCheck size={23} />} title="暂无自动审批记录" />}
-      </> : <Tabs value={filter} onValueChange={setFilter} variant="segment" className="view-tabs">
-        <TabsList aria-label="审批状态" wrapperClassName="filter-tabs">
-          {filters.map(({ id, name }) => <TabsTrigger value={id} key={id}>
-            {name}{id === "pending" && approvals.data ? <span className="filter-count">{pending}</span> : null}
-          </TabsTrigger>)}
-        </TabsList>
-        <TabsContent value={filter} className="tab-body">
-          {!!approvals.error && <Trouble retry={() => void approvals.refresh()}>{errorText(approvals.error, "读取审批失败。")}</Trouble>}
-          {!approvals.data && approvals.loading && <Busy>正在读取审批</Busy>}
-          {!approvals.error && approvals.data && !shown.length && <EmptyState icon={filter === "done" ? <ShieldCheck size={23} /> : <CircleCheck size={23} />}
-            title={filter === "done" ? "暂无已处理审批" : filter === "pending" ? "没有待处理审批" : "暂无审批请求"} />}
-          <div className="approval-list">
-            {shown.map((approval) => {
-              const selected = processing[approval.approval_id];
-              const busy = selected !== undefined;
-              const choices = approval.choices.length ? approval.choices : defaultChoices;
-              const credSel = approval.credential_selection;
-              const activeCredId = selectedCreds[approval.approval_id]
-                ?? credSel?.candidates[0]?.credential_id
-                ?? "";
-              const allowOnceChoice = choices.find((choice) => isAllowChoice(choice)) ?? choices[0];
-              return (
-                <ApprovalCard key={approval.approval_id} className="approval-panel"
-                  title={approval.title} description={approval.description} status={busy ? "submitting" : statuses[approval.status]}
-                  labels={labels} metadata={
-                    <div className="approval-meta">
-                      <span>{categories[approval.category] ?? approval.category}</span>
-                      <time dateTime={approval.created_at}>{stampLabel(approval.created_at)}</time>
-                    </div>
-                  } result={approval.description || <></>}
-                  decisionActions={<>
-                    <ApprovalCredentialBox
-                      approval={approval}
-                      api={api}
-                      notify={notify}
-                      disabled={busy || !!approvals.error || togglingYolo}
-                      selectedCredId={activeCredId}
-                      onSelectCred={(cid) => setSelectedCreds((prev) => ({ ...prev, [approval.approval_id]: cid }))}
-                      onCapturedAndApprove={async (cid) => {
-                        if (allowOnceChoice) {
-                          await decide(approval, allowOnceChoice, { credential_id: cid, captured_credential: true });
-                        }
-                      }}
-                    />
-                    <div className="approval-actions">
-                      {choices.map((choice) => {
-                        const allow = isAllowChoice(choice);
-                        const missingRequiredCred = Boolean(credSel?.required && allow && !activeCredId);
-                        return (
-                          <Button key={choice.id} size="sm" className="action-button"
-                            variant={choice.style === "primary" ? "primary" : "outline"}
-                            data-danger={choice.style === "danger" || undefined}
-                            disabled={busy || !!approvals.error || togglingYolo || missingRequiredCred}
-                            onClick={() => void decide(
-                              approval,
-                              choice,
-                              allow && activeCredId ? { credential_id: activeCredId } : undefined,
-                            )}>
-                            {selected === choice.id ? "正在提交…" : choiceLabel(choice)}
-                          </Button>
-                        );
-                      })}
-                    </div>
-                  </>} />
-              );
-            })}
+      {readFailures > 0 && <div className="approval-retrying" role="status">
+        <RefreshCw size={16} />审批服务暂未响应，YOLO 将自动重试。
+      </div>}
+
+      <section className="approval-pending">
+        <h2>待处理审批{pendingEntries.length ? `（${pendingEntries.length}）` : ""}</h2>
+        {!!approvals.error && <Trouble retry={() => void approvals.refresh()}>{errorText(approvals.error, "读取审批失败。")}</Trouble>}
+        {!approvals.data && approvals.loading && <Busy>正在读取审批</Busy>}
+        {!approvals.error && approvals.data && !pendingEntries.length && (
+          <EmptyState icon={<CircleCheck size={23} />} title="没有待处理审批" />
+        )}
+        <div className="approval-list">
+          {pendingEntries.map((approval) => {
+            const selected = processing[approval.approval_id];
+            const busy = selected !== undefined;
+            const choices = approval.choices.length ? approval.choices : defaultChoices;
+            const credSel = approval.credential_selection;
+            const activeCredId = selectedCreds[approval.approval_id]
+              ?? credSel?.candidates[0]?.credential_id
+              ?? "";
+            const allowOnceChoice = choices.find((choice) => isAllowChoice(choice)) ?? choices[0];
+            return (
+              <ApprovalCard key={approval.approval_id} className="approval-panel"
+                title={approval.title} description={approval.description} status={busy ? "submitting" : statuses[approval.status]}
+                labels={labels} metadata={
+                  <div className="approval-meta">
+                    <span>{categories[approval.category] ?? approval.category}</span>
+                    <time dateTime={approval.created_at}>{stampLabel(approval.created_at)}</time>
+                  </div>
+                } result={approval.description || <></>}
+                decisionActions={<>
+                  <ApprovalCredentialBox
+                    approval={approval}
+                    api={api}
+                    notify={notify}
+                    disabled={busy || !!approvals.error || togglingYolo}
+                    selectedCredId={activeCredId}
+                    onSelectCred={(cid) => setSelectedCreds((prev) => ({ ...prev, [approval.approval_id]: cid }))}
+                    onCapturedAndApprove={async (cid) => {
+                      if (allowOnceChoice) {
+                        await decide(approval, allowOnceChoice, { credential_id: cid, captured_credential: true });
+                      }
+                    }}
+                  />
+                  <div className="approval-actions">
+                    {choices.map((choice) => {
+                      const allow = isAllowChoice(choice);
+                      const missingRequiredCred = Boolean(credSel?.required && allow && !activeCredId);
+                      return (
+                        <Button key={choice.id} size="sm" className="action-button"
+                          variant={choice.style === "primary" ? "primary" : "outline"}
+                          data-danger={choice.style === "danger" || undefined}
+                          disabled={busy || !!approvals.error || togglingYolo || missingRequiredCred}
+                          onClick={() => void decide(
+                            approval,
+                            choice,
+                            allow && activeCredId ? { credential_id: activeCredId } : undefined,
+                          )}>
+                          {selected === choice.id ? "正在提交…" : choiceLabel(choice)}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </>} />
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="panel approval-records">
+        <h2>审批记录</h2>
+        <div className="approval-record-filters">
+          <Tabs value={accountFilter} variant="segment" className="view-tabs"
+            onValueChange={(value) => { setAccountFilter(value); setRecordPage(1); }}>
+            <TabsList aria-label="按账号筛选" wrapperClassName="filter-tabs">
+              <TabsTrigger value="all">全部账号</TabsTrigger>
+              {accounts.map((account) => (
+                <TabsTrigger value={account.id} key={account.id}>{accountName(account)}</TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          <Tabs value={resultFilter} variant="segment" className="view-tabs"
+            onValueChange={(value) => { setResultFilter(value as ResultFilter); setRecordPage(1); }}>
+            <TabsList aria-label="按结果筛选" wrapperClassName="filter-tabs">
+              {resultFilters.map(({ id, name }) => (
+                <TabsTrigger value={id} key={id}>
+                  {name}{records ? <span className="filter-count">{records.counts[id]}</span> : null}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        </div>
+        {!!recordsError && (
+          <Trouble retry={() => setRecordsRefresh((count) => count + 1)}>
+            {errorText(recordsError, "读取审批记录失败。")}
+          </Trouble>
+        )}
+        {!records && recordsLoading && <Busy>正在读取审批记录</Busy>}
+        {!recordsError && records && !records.records.length && (
+          <EmptyState icon={<ShieldCheck size={23} />} title="暂无审批记录" />
+        )}
+        <div className="approval-record-list">
+          {records?.records.map((record) => (
+            <article key={record.id}>
+              <div className="approval-record-main">
+                <div className="approval-record-badges">
+                  <Badge tone="neutral">{accountLabel(record.account_id)}</Badge>
+                  <Badge tone={resultTone(record.category)}>{record.result_label}</Badge>
+                </div>
+                <p>{record.detail || record.title}</p>
+                {record.detail && record.title !== record.result_label && (
+                  <span className="approval-record-title">{record.title}</span>
+                )}
+              </div>
+              <time dateTime={record.created_at}>{stampLabel(record.created_at)}</time>
+            </article>
+          ))}
+        </div>
+        {records && records.total > 0 && (
+          <div className="pagination-bar">
+            <span className="pagination-info">
+              共 {records.total} 条 · 第 {records.page} / {records.total_pages} 页
+            </span>
+            <div className="pagination-controls">
+              <Button variant="outline" size="sm" className="action-button"
+                disabled={recordsLoading || records.page <= 1}
+                onClick={() => setRecordPage(records.page - 1)}>
+                <ChevronLeft size={14} />上一页
+              </Button>
+              <Button variant="outline" size="sm" className="action-button"
+                disabled={recordsLoading || records.page >= records.total_pages}
+                onClick={() => setRecordPage(records.page + 1)}>
+                下一页<ChevronRight size={14} />
+              </Button>
+            </div>
           </div>
-        </TabsContent>
-      </Tabs>}
+        )}
+      </section>
     </div>
   );
 }

@@ -81,7 +81,7 @@ function Console({
   const confirmLeave = useCallback(() => !settingsDirty.current || window.confirm("系统设置尚未保存，确定放弃修改并离开？"), []);
   const { page, go } = usePage(confirmLeave);
   const yoloMode = status.data?.yolo_mode;
-  const approvals = useResource(api.approvals, page === "approvals" && !!status.data && !yoloMode);
+  const approvals = useResource(api.approvals, page === "approvals" && !!status.data);
   const accounts = useAccounts(api, notify, selectAccount, confirmLeave, page);
   const [loginId, setLoginId] = useState<string>();
   const manage = useRef<(id?: string) => void>(() => {});
@@ -220,7 +220,7 @@ function Console({
         {page === "group-chat" && <GroupChatPage api={api} accounts={accounts} notify={notify} />}
         {page === "approvals" && !status.data && (status.error
           ? <Trouble retry={() => void refreshStatus()}>读取审批模式失败。</Trouble> : <Busy>正在读取审批模式</Busy>)}
-        {page === "approvals" && status.data && <ApprovalsPage approvals={{ ...approvals, data: visibleApprovals }} api={api} notify={notify}
+        {page === "approvals" && status.data && <ApprovalsPage approvals={{ ...approvals, data: visibleApprovals }} api={api} notify={notify} accounts={accounts.data ?? []}
           yoloMode={!!yoloMode} events={live.events} readFailures={status.data.approval_read_failures ?? 0}
           showLogs={() => go("activity")} onModeChange={(enabled) => {
             status.update((current) => current && { ...current, yolo_mode: enabled });
