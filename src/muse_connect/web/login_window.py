@@ -147,7 +147,10 @@ class LoginWindow:
             # Keep driver control traffic on the private Compose network.
             config = ClientConfig(
                 remote_server_addr=self.driver_url,
-                timeout=35,
+                # Session creation on a 1 GB / 1 OCPU host can take ~95 s;
+                # a short client timeout drops the request before the
+                # browser window ever opens.
+                timeout=180,
                 proxy=Proxy(raw={"proxyType": "direct"}),
             )
             self.driver = webdriver.Remote(

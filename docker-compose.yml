@@ -153,8 +153,8 @@ services:
       SE_SCREEN_WIDTH: "1024"
       SE_SCREEN_HEIGHT: "768"
       SE_NODE_MAX_SESSIONS: "1"
-      SE_NODE_SESSION_TIMEOUT: "320"
-      SE_SESSION_REQUEST_TIMEOUT: "20"
+      SE_NODE_SESSION_TIMEOUT: "660"
+      SE_SESSION_REQUEST_TIMEOUT: "180"
       SE_ENABLE_TRACING: "false"
     restart: unless-stopped
 

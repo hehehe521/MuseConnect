@@ -33,7 +33,8 @@ from muse_connect.web.login_window import (
     login_proxy,
 )
 
-LOGIN_SECONDS = 300
+# Includes browser startup, which alone can take ~95 s on small hosts.
+LOGIN_SECONDS = 600
 CHECK_INTERVAL = 1.0
 _LOCAL = {"localhost", "127.0.0.1", "::1", "testclient"}
 _WEAK_TOKENS = {"", "change-me-to-a-strong-random-token"}
