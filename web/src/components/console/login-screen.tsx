@@ -5,6 +5,8 @@ import { Button } from "@/components/motion/button/base";
 import { errorText, type ConsoleApi } from "@/lib/api";
 import type { LoginScreenGrant } from "@/lib/contracts";
 import { CdpScreen } from "./cdp-screen";
+import { KEYSYM, sendVncText } from "@/lib/vnc-input";
+import { VncKeyboardInput } from "./vnc-keyboard-input";
 
 export function LoginScreen({ api, ticket }: { api: ConsoleApi; ticket: string }) {
   const [session, setSession] = useState<LoginScreenGrant>();
@@ -57,6 +59,8 @@ function VncScreen({ grant, password, onRetry }: {
   grant: string; password?: string; onRetry: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const clientRef = useRef<RFB | undefined>(undefined);
+  const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [state, setState] = useState<"opening" | "connected" | "lost" | "denied">("opening");
 
   useEffect(() => {
@@ -86,6 +90,7 @@ function VncScreen({ grant, password, onRetry }: {
       channel.addEventListener("open", () => { if (active) channel.send(grant); }, { once: true });
       channel.addEventListener("close", lost, { once: true });
       client = new Viewer(view, channel, password ? { credentials: { password } } : undefined);
+      clientRef.current = client;
       client.background = "var(--sage-3)";
       client.scaleViewport = true;
       client.showDotCursor = true;
@@ -109,12 +114,42 @@ function VncScreen({ grant, password, onRetry }: {
       window.clearTimeout(timer);
       client?.disconnect();
       socket?.close();
+      clientRef.current = undefined;
       target.replaceChildren();
     };
   }, [grant, password]);
 
+  // Soft keyboard, same as the VM screen: tapping the canvas never raises
+  // the phone keyboard, so typed text goes through the input below the
+  // view. ASCII is sent key-by-key; anything else rides the RFB clipboard
+  // and is pasted with Ctrl+V.
+  function sendKeysym(keysym: number, code: string) {
+    clientRef.current?.sendKey(keysym, code || null);
+  }
+
+  function sendTypedText(text: string) {
+    const client = clientRef.current;
+    if (!text || !client) return;
+    sendQueueRef.current = sendQueueRef.current.then(() =>
+      sendVncText(client, text, async (run) => { client.clipboardPasteFrom(run); }),
+    ).catch(() => {});
+  }
+
+  const connected = state === "connected";
   return <>
     <div className="login-screen-view" ref={host} role="group" aria-label="Muse 官网登录窗口" />
+    <div className="login-keyboard-bar">
+      <VncKeyboardInput className="login-keyboard-input"
+        placeholder={connected ? "先点画面里的输入框，再点这里打字" : "连接后可在这里打字"}
+        ariaLabel="发送键盘输入到登录窗口" disabled={!connected}
+        onText={sendTypedText} onKeysym={sendKeysym} />
+      <button type="button" className="login-keyboard-key" disabled={!connected}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => sendKeysym(KEYSYM.tab, "Tab")}>Tab</button>
+      <button type="button" className="login-keyboard-key" disabled={!connected}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => sendKeysym(KEYSYM.enter, "Enter")}>回车</button>
+    </div>
     {state !== "connected" && <div className="login-screen-status" role="status">
       {state === "lost" || state === "denied" ? <>
         {state === "denied" ? "VNC 密码校验失败，请检查网页登录设置" : "登录窗口已断开"}

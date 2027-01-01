@@ -424,14 +424,21 @@
 .account-form .browser-login p { margin-top: 4px; font-size: 14px; }
 .browser-login a { display: inline-flex; align-items: center; gap: 4px; color: var(--primary); font-weight: 700; margin-top: 10px; }
 .panel.account-dialog:has(.login-screen) {
-  width: min(1056px, calc(100vw - 24px), max(485px, calc((100dvh - 252px) * 4 / 3 + 32px)));
+  width: min(1056px, calc(100vw - 24px), max(485px, calc((100dvh - 312px) * 4 / 3 + 32px)));
   padding: 14px;
 }
 .account-form:has(.login-screen) { gap: 10px; }
 .account-form:has(.login-screen) :is(.profile-label, #profile-desc, .browser-login .icon-tile) { display: none; }
 .account-form:has(.login-screen) .browser-login { display: flex; align-items: center; justify-content: space-between; padding: 0; background: none; border: 0; }
-.login-screen { position: relative; overflow: hidden; border-radius: var(--radius-xl); border: 0.5px solid var(--border); background: var(--neutral-3); }
-.login-screen-view { width: 100%; aspect-ratio: 4 / 3; max-height: max(230px, calc(100dvh - 252px)); }
+.login-screen { position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius-xl); border: 0.5px solid var(--border); background: var(--neutral-3); }
+.login-screen-view { width: 100%; aspect-ratio: 4 / 3; max-height: max(230px, calc(100dvh - 312px)); }
+.login-keyboard-bar { display: flex; gap: 8px; align-items: center; padding: 8px; border-top: 0.5px solid var(--border); background: var(--background); }
+.login-keyboard-input { flex: 1 1 auto; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 14px; border: 0.5px solid var(--border-strong); border-radius: 999px; background: var(--background); color: var(--foreground); font: inherit; font-size: 16px; outline: none; }
+.login-keyboard-input:focus-visible { border-color: var(--ring); }
+.login-keyboard-input:disabled { opacity: 0.55; }
+.login-keyboard-key { flex: none; min-height: 44px; padding: 0 16px; border: 0.5px solid var(--border-strong); border-radius: 999px; background: var(--background); color: var(--foreground); font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; touch-action: manipulation; }
+.login-keyboard-key:active { background: var(--muted); }
+.login-keyboard-key:disabled { opacity: 0.55; cursor: default; }
 .login-screen-status { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 14px; background: var(--muted); }
 .vm-screen-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
 .vm-screen-main, .vm-screen-side { display: grid; gap: 16px; min-width: 0; }

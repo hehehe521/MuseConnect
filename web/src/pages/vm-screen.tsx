@@ -6,29 +6,11 @@ import { Badge, PageHeading, Trouble, type Notify } from "@/components/console/p
 import { Button } from "@/components/motion/button/base";
 import { errorText, PRIMARY_ACCOUNT, type ConsoleApi } from "@/lib/api";
 import type { VmScreenStatus, VmScreenTask } from "@/lib/contracts";
+import { sendVncText } from "@/lib/vnc-input";
+import { VncKeyboardInput } from "@/components/console/vnc-keyboard-input";
 
 
 const POLL_MS = 5_000;
-
-// X11 keysyms for the keys the soft-keyboard bar sends directly. Printable
-// Latin-1 characters use their code point as the keysym.
-const KEYSYM = { backspace: 0xff08, tab: 0xff09, enter: 0xff0d, controlL: 0xffe3 };
-
-const PUNCT_CODES: Record<string, string> = {
-  " ": "Space", "-": "Minus", "_": "Minus", "=": "Equal", "+": "Equal",
-  "[": "BracketLeft", "{": "BracketLeft", "]": "BracketRight", "}": "BracketRight",
-  "\\": "Backslash", "|": "Backslash", ";": "Semicolon", ":": "Semicolon",
-  "'": "Quote", '"': "Quote", "`": "Backquote", "~": "Backquote",
-  ",": "Comma", "<": "Comma", ".": "Period", ">": "Period", "/": "Slash", "?": "Slash",
-  "!": "Digit1", "@": "Digit2", "#": "Digit3", "$": "Digit4", "%": "Digit5",
-  "^": "Digit6", "&": "Digit7", "*": "Digit8", "(": "Digit9", ")": "Digit0",
-};
-
-function keyCodeFor(char: string): string {
-  if (/^[a-zA-Z]$/.test(char)) return `Key${char.toUpperCase()}`;
-  if (/^[0-9]$/.test(char)) return `Digit${char}`;
-  return PUNCT_CODES[char] ?? "";
-}
 
 function ownerLabel(kind: string) {
   if (!kind) return "—";
@@ -148,12 +130,9 @@ export function VmScreenPage({ api, notify, accounts }: {
   const [busy, setBusy] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [keyboardText, setKeyboardText] = useState("");
   const stageRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<RFB | undefined>(undefined);
   const keyboardInputRef = useRef<HTMLInputElement>(null);
-  const composingRef = useRef(false);
-  const suppressChangeRef = useRef("");
   const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const active = status?.active ?? false;
@@ -337,36 +316,11 @@ export function VmScreenPage({ api, notify, accounts }: {
   }
 
   function sendTypedText(text: string) {
-    if (!text) return;
-    enqueueSend(async () => {
-      let pasteRun = "";
-      const flushPaste = async () => {
-        if (!pasteRun) return;
-        const run = pasteRun;
-        pasteRun = "";
-        await api.vmScreenClipboard(run);
-        await new Promise((resolve) => window.setTimeout(resolve, 80));
-        clientRef.current?.sendKey(KEYSYM.controlL, "ControlLeft", true);
-        sendKeysym(0x76, "KeyV");
-        clientRef.current?.sendKey(KEYSYM.controlL, "ControlLeft", false);
-      };
-      for (const char of text) {
-        const code = char.codePointAt(0) ?? 0;
-        if (char === "\n" || char === "\r") {
-          await flushPaste();
-          sendKeysym(KEYSYM.enter, "Enter");
-        } else if (char === "\t") {
-          await flushPaste();
-          sendKeysym(KEYSYM.tab, "Tab");
-        } else if (code >= 0x20 && code <= 0x7e) {
-          await flushPaste();
-          sendKeysym(code, keyCodeFor(char));
-        } else {
-          pasteRun += char;
-        }
-      }
-      await flushPaste();
-    });
+    const client = clientRef.current;
+    if (!text || !client) return;
+    enqueueSend(() => sendVncText(client, text, async (run) => {
+      await api.vmScreenClipboard(run);
+    }));
   }
 
   function openKeyboard() {
@@ -497,58 +451,10 @@ export function VmScreenPage({ api, notify, accounts }: {
             </button>
           </div>}
           {viewing && <div className="vm-keyboard-bar" data-open={keyboardOpen || undefined}>
-            <input ref={keyboardInputRef} className="vm-keyboard-input" type="text"
-              value={keyboardText} placeholder="输入直接发送到 VM，中文自动粘贴"
-              aria-label="发送键盘输入到 VM"
-              autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
-              enterKeyHint="send"
-              onCompositionStart={() => { composingRef.current = true; }}
-              onCompositionEnd={(event) => {
-                composingRef.current = false;
-                const text = event.data;
-                suppressChangeRef.current = text;
-                setKeyboardText("");
-                sendTypedText(text);
-              }}
-              onBeforeInput={(event) => {
-                const inputType = (event.nativeEvent as InputEvent).inputType;
-                if (composingRef.current) return;
-                if (inputType === "deleteContentBackward" && !keyboardText) {
-                  event.preventDefault();
-                  sendKeysym(KEYSYM.backspace, "Backspace");
-                } else if (inputType === "insertLineBreak" || inputType === "insertParagraph") {
-                  event.preventDefault();
-                  sendKeysym(KEYSYM.enter, "Enter");
-                }
-              }}
-              onKeyDown={(event) => {
-                if (composingRef.current) return;
-                if (event.key === "Backspace" && !keyboardText) {
-                  event.preventDefault();
-                  sendKeysym(KEYSYM.backspace, "Backspace");
-                } else if (event.key === "Enter") {
-                  event.preventDefault();
-                  sendKeysym(KEYSYM.enter, "Enter");
-                } else if (event.key === "Tab") {
-                  event.preventDefault();
-                  sendKeysym(KEYSYM.tab, "Tab");
-                }
-              }}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (composingRef.current) {
-                  setKeyboardText(value);
-                  return;
-                }
-                if (suppressChangeRef.current && value === suppressChangeRef.current) {
-                  suppressChangeRef.current = "";
-                  setKeyboardText("");
-                  return;
-                }
-                suppressChangeRef.current = "";
-                setKeyboardText("");
-                sendTypedText(value);
-              }} />
+            <VncKeyboardInput ref={keyboardInputRef} className="vm-keyboard-input"
+              placeholder="输入直接发送到 VM，中文自动粘贴"
+              ariaLabel="发送键盘输入到 VM"
+              onText={sendTypedText} onKeysym={sendKeysym} />
             <button type="button" className="vm-keyboard-close" onClick={closeKeyboard}
               aria-label="收起键盘">
               <ChevronDown size={18} />收起
